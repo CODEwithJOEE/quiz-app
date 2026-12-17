@@ -2,7 +2,7 @@ export const dynamic = "force-dynamic";
 
 import { redirect } from "@/i18n/navigation";
 import { createClient } from "@/lib/supabase/server";
-import { getCurrentProfile } from "@/lib/auth";
+import { getCachedProfile } from "@/lib/auth";
 import { attachSignedAvatarUrls } from "@/lib/avatars";
 import CreateUserForm from "@/components/CreateUserForm";
 import BulkImportModal from "./BulkImportModal";
@@ -18,7 +18,7 @@ export default async function TeacherStudentsPage({
   setRequestLocale(locale);
   const t = await getTranslations("Students");
 
-  const me = await getCurrentProfile();
+  const me = await getCachedProfile();
 
   if (!me) return redirect({ href: "/login", locale });
   if (me.role !== "teacher") return redirect({ href: "/home", locale });

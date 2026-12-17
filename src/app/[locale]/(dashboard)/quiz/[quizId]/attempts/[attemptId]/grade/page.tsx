@@ -4,7 +4,7 @@ import { redirect, Link } from "@/i18n/navigation";
 import { notFound } from "next/navigation";
 import { ArrowLeft } from "lucide-react";
 import { createClient } from "@/lib/supabase/server";
-import { getCurrentProfile } from "@/lib/auth";
+import { getCachedProfile } from "@/lib/auth";
 import { Card } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
 import GradeForm from "./GradeForm";
@@ -19,7 +19,7 @@ export default async function GradeAttemptPage({
   setRequestLocale(locale);
   const t = await getTranslations("GradePage");
 
-  const me = await getCurrentProfile();
+  const me = await getCachedProfile();
   if (!me) {
     redirect({ href: "/home", locale });
     return null;

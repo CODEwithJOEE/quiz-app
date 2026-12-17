@@ -15,6 +15,8 @@ import {
   X,
   ListChecks,
   Sparkles,
+  Pencil,
+  AlertTriangle,
 } from "lucide-react";
 import { addQuestion, deleteQuestion } from "./question-actions";
 import {
@@ -22,6 +24,7 @@ import {
   deleteQuiz,
 } from "@/src/app/[locale]/(dashboard)/rooms/[roomId]/quiz-actions";
 import ExcelImport from "./ExcelImport";
+import EditQuestionForm, { type EditableQuestion } from "./EditQuestionForm";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
@@ -30,13 +33,7 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import QuizStatusBadge from "@/components/QuizStatusBadge";
 import { useTranslations } from "next-intl";
 
-type Option = { id: string; option_text: string; is_correct: boolean };
-type Question = {
-  id: string;
-  question_text: string;
-  points: number;
-  options: Option[];
-};
+type Question = EditableQuestion;
 
 type Tab = "questions" | "import";
 
@@ -46,6 +43,8 @@ export default function QuizEditor({ quiz }: { quiz: any; isOwner: boolean }) {
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>("questions");
   const t = useTranslations("QuizEditor");
+  // Students already started -> structure is frozen (see question-actions.ts)
+  const locked: boolean = !!quiz.hasAttempts;
   // Form state
   const [qText, setQText] = useState("");
   const [opts, setOpts] = useState([
@@ -276,6 +275,13 @@ export default function QuizEditor({ quiz }: { quiz: any; isOwner: boolean }) {
         </div>
       )}
 
+      {locked && (
+        <div className="flex items-start gap-2 bg-amber-50 dark:bg-amber-950 text-amber-800 dark:text-amber-200 p-3 rounded-xl text-sm">
+          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+          <span>{t("lockedBanner")}</span>
+        </div>
+      )}
+
       {/* Tab: Questions */}
       {tab === "questions" && (
         <div className="space-y-4">
@@ -461,10 +467,16 @@ export default function QuizEditor({ quiz }: { quiz: any; isOwner: boolean }) {
                     key={q.id}
                     question={q}
                     index={qi}
+                    locked={locked}
                     onDelete={() => {
                       if (!confirm(t("deleteQuestionConfirm"))) return;
+                      setError(null);
                       startTransition(async () => {
-                        await deleteQuestion(q.id, quiz.id);
+                        const res = await deleteQuestion(q.id, quiz.id);
+                        if (res?.error) {
+                          setError(res.error);
+                          return;
+                        }
                         router.refresh();
                       });
                     }}
@@ -488,13 +500,16 @@ export default function QuizEditor({ quiz }: { quiz: any; isOwner: boolean }) {
 function QuestionCard({
   question,
   index,
+  locked,
   onDelete,
 }: {
-  question: any;
+  question: EditableQuestion;
   index: number;
+  locked: boolean;
   onDelete: () => void;
 }) {
   const t = useTranslations("QuizEditor");
+  const [editing, setEditing] = useState(false);
   const isEssay = question.question_type === "essay";
 
   return (
@@ -514,19 +529,34 @@ function QuestionCard({
             )}
           </div>
         </div>
-        <button
-          onClick={onDelete}
-          className="w-7 h-7 rounded-lg flex items-center justify-center text-muted-foreground hover:bg-red-50 dark:hover:bg-red-950 hover:text-red-600 shrink-0 transition-colors"
-          aria-label="Delete question"
-        >
-          <Trash2 className="w-3.5 h-3.5" />
-        </button>
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            onClick={() => setEditing((v) => !v)}
+            className="w-7 h-7 rounded-lg flex items-center justify-center text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
+            aria-label={t("edit")}
+          >
+            <Pencil className="w-3.5 h-3.5" />
+          </button>
+          {!locked && (
+            <button
+              onClick={onDelete}
+              className="w-7 h-7 rounded-lg flex items-center justify-center text-muted-foreground hover:bg-red-50 dark:hover:bg-red-950 hover:text-red-600 transition-colors"
+              aria-label="Delete question"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
       </div>
 
+      {editing && (
+        <EditQuestionForm question={question} locked={locked} onDone={() => setEditing(false)} />
+      )}
+
       {/* MCQ options */}
-      {!isEssay && (
+      {!isEssay && !editing && (
         <ul className="space-y-1.5">
-          {question.options.map((o: any, oi: number) => (
+          {(question.options ?? []).map((o, oi) => (
             <li
               key={o.id}
               className={`flex items-center gap-2 px-3 py-2 rounded-lg text-sm ${
@@ -546,7 +576,7 @@ function QuestionCard({
       )}
 
       {/* Essay info */}
-      {isEssay && (
+      {isEssay && !editing && (
         <div className="text-xs text-muted-foreground space-y-1">
           {(question.word_limit_min || question.word_limit_max) && (
             <p>

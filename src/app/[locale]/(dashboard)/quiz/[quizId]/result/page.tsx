@@ -12,7 +12,7 @@ import {
   AlertTriangle,
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/server";
-import { getCurrentProfile } from "@/lib/auth";
+import { getCachedProfile } from "@/lib/auth";
 import { Card } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
@@ -28,7 +28,7 @@ export default async function ResultPage({
   setRequestLocale(locale);
   const t = await getTranslations("Result");
 
-  const me = await getCurrentProfile();
+  const me = await getCachedProfile();
   if (!me) {
     redirect({ href: "/login", locale });
     return null;

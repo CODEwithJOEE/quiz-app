@@ -3,7 +3,7 @@ export const dynamic = "force-dynamic";
 import { redirect, Link } from "@/i18n/navigation";
 import { Clock, Lock, AlertTriangle, ArrowLeft } from "lucide-react";
 import { createClient } from "@/lib/supabase/server";
-import { getCurrentProfile } from "@/lib/auth";
+import { getCachedProfile } from "@/lib/auth";
 import { Card } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 import QuizEditor from "./QuizEditor";
@@ -19,7 +19,7 @@ export default async function QuizPage({
   setRequestLocale(locale);
   const t = await getTranslations("QuizPage");
 
-  const me = await getCurrentProfile();
+  const me = await getCachedProfile();
   if (!me) {
     redirect({ href: "/login", locale });
     return null;
@@ -58,25 +58,57 @@ export default async function QuizPage({
 
   const isOwner = (quiz as any).rooms?.teacher_id === me.id;
 
-  const { data: questions } = await supabase
-    .from("questions")
-    .select(
-      `id, question_text, question_type, points, order_index,
-       word_limit_min, word_limit_max, rubric,
-       options ( id, option_text, is_correct, order_index )`,
-    )
-    .eq("quiz_id", quizId)
-    .order("order_index", { ascending: true });
+  const questionCols = `id, question_text, question_type, points, order_index,
+       word_limit_min, word_limit_max, rubric`;
 
-  const sorted = (questions ?? []).map((q: any) => ({
-    ...q,
-    options: (q.options ?? []).sort(
-      (a: any, b: any) => a.order_index - b.order_index,
-    ),
-  }));
+  let sorted: any[];
+  if (isOwner) {
+    // Owners (teachers) may see the answer key.
+    const { data: questions } = await supabase
+      .from("questions")
+      .select(`${questionCols}, options ( id, option_text, is_correct, order_index )`)
+      .eq("quiz_id", quizId)
+      .order("order_index", { ascending: true });
+    sorted = (questions ?? []).map((q: any) => ({
+      ...q,
+      options: (q.options ?? []).sort(
+        (a: any, b: any) => a.order_index - b.order_index,
+      ),
+    }));
+  } else {
+    // Students read options through options_student, a view that never
+    // exposes is_correct (see supabase/migrations/*_harden_rls.sql).
+    const { data: questions } = await supabase
+      .from("questions")
+      .select(questionCols)
+      .eq("quiz_id", quizId)
+      .order("order_index", { ascending: true });
+    const ids = (questions ?? []).map((q: any) => q.id);
+    const { data: opts } = ids.length
+      ? await supabase
+          .from("options_student")
+          .select("id, question_id, option_text, order_index")
+          .in("question_id", ids)
+      : { data: [] as any[] };
+    sorted = (questions ?? []).map((q: any) => ({
+      ...q,
+      options: (opts ?? [])
+        .filter((o: any) => o.question_id === q.id)
+        .sort((a: any, b: any) => a.order_index - b.order_index),
+    }));
+  }
 
   if (isOwner) {
-    return <QuizEditor quiz={{ ...quiz, questions: sorted }} isOwner={true} />;
+    const { count: attemptCount } = await supabase
+      .from("attempts")
+      .select("id", { count: "exact", head: true })
+      .eq("quiz_id", quizId);
+    return (
+      <QuizEditor
+        quiz={{ ...quiz, questions: sorted, hasAttempts: (attemptCount ?? 0) > 0 }}
+        isOwner={true}
+      />
+    );
   }
 
   if (quiz.status === "draft") {

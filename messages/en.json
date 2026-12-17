@@ -121,7 +121,6 @@
     "decline": "Decline",
     "accept": "Accept"
   },
-
   "Rooms": {
     "myRooms": "My Rooms",
     "roomCount": "{count, plural, =0 {No rooms} =1 {1 room} other {# rooms}}",
@@ -144,7 +143,6 @@
     "creating": "Creating...",
     "backToRooms": "Back to rooms"
   },
-
   "RoomDetail": {
     "quizzes": "Quizzes",
     "availableQuizzes": "Available Quizzes",
@@ -163,7 +161,6 @@
     "available": "Available",
     "pendingCount": "Pending"
   },
-
   "InvitePanel": {
     "title": "Invite Students",
     "myStudents": "My Students ({count})",
@@ -184,9 +181,14 @@
     "invited": "Invited {count} student(s).",
     "of": "of",
     "selectAll": "Select all ({count})",
-    "deselectAll": "Deselect all"
+    "deselectAll": "Deselect all",
+    "invitedSkipped": "Invited {count} student(s). {skipped} already in this room or already invited.",
+    "grade": "Grade",
+    "allGrades": "All grades",
+    "noGrade": "No grade set",
+    "declinedBefore": "Declined earlier",
+    "otherGradesHidden": "{count} student(s) from other grades are hidden."
   },
-
   "RoomEdit": {
     "edit": "Edit",
     "title": "Edit Room",
@@ -201,7 +203,6 @@
     "saveChanges": "Save Changes",
     "nameRequired": "Room name is required"
   },
-
   "DeleteRoom": {
     "button": "Delete Room",
     "title": "Delete this room?",
@@ -210,7 +211,6 @@
     "deleting": "Deleting...",
     "confirm": "Yes, Delete"
   },
-
   "RemoveStudent": {
     "title": "Remove Student",
     "success": "Removed from room",
@@ -231,7 +231,6 @@
     "removingN": "Removing...",
     "removedN": "Removed {count} student(s)"
   },
-
   "Classmates": {
     "title": "Classmates",
     "searchPlaceholder": "Search classmate...",
@@ -240,7 +239,6 @@
     "noMatch": "No matches",
     "noMatchDesc": "Try resetting the search."
   },
-
   "QuizCreate": {
     "title": "Create New Quiz",
     "subtitle": "Fill in the details below",
@@ -272,13 +270,11 @@
     "statusInProgress": "In Progress",
     "statusAvailable": "Available"
   },
-
   "QuizStatus": {
     "published": "Published",
     "closed": "Closed",
     "draft": "Draft"
   },
-
   "QuizEditor": {
     "questions": "Questions",
     "totalPoints": "Total Points",
@@ -315,9 +311,15 @@
     "manualGrading": "⚠️ Manual grading required",
     "pointsShort": "pt(s)",
     "errorMinOptions": "At least 2 options required.",
-    "backToRoom": "Back to room"
+    "backToRoom": "Back to room",
+    "edit": "Edit",
+    "save": "Save",
+    "saving": "Saving...",
+    "cancel": "Cancel",
+    "addOption": "Add option",
+    "removeOption": "Remove option",
+    "lockedBanner": "Students have already started this quiz. You can still fix typos in the wording, but questions can't be added, deleted or re-scored."
   },
-
   "QuizStudentView": {
     "questions": "Questions",
     "timeLimit": "Time Limit",
@@ -330,7 +332,6 @@
     "starting": "Starting...",
     "startQuiz": "Start Quiz"
   },
-
   "QuizRunner": {
     "questionOf": "Q{current} / {total}",
     "answered": "{count} answered",
@@ -350,9 +351,19 @@
     "antiCheatWarning": "🚫 Do not switch tabs, minimize, or exit fullscreen.",
     "submitConfirmAnswered": "Submit your quiz?",
     "submitConfirmUnanswered": "You still have {count} unanswered question(s). Submit anyway?",
-    "noQuestions": "No questions."
+    "noQuestions": "No questions.",
+    "saving": "Saving…",
+    "saved": "Saved",
+    "saveError": "Not saved — check your connection.",
+    "retrySave": "Retry",
+    "confirmSubmit": "Yes, submit",
+    "cancel": "Cancel",
+    "saveFailedSubmit": "Some answers could not be saved. Check your connection and try again.",
+    "submitFailed": "We couldn't submit your quiz. Check your connection and tap Submit again.",
+    "retrySubmit": "Try again",
+    "timeUp": "Time is up — submitting your answers…",
+    "resumedWarning": "You already have {count} violation(s) on this quiz."
   },
-
   "QuizPage": {
     "loadError": "Could not load quiz",
     "loadErrorDesc": "Your teacher may have deleted it. Contact them for clarification.",
@@ -372,9 +383,9 @@
     "avgScore": "Avg Score",
     "violations": "Violations",
     "allAttempts": "All Attempts",
-    "notOwner": "You are not the owner of this quiz."
+    "notOwner": "You are not the owner of this quiz.",
+    "needsGrading": "Needs grading"
   },
-
   "AttemptsList": {
     "searchPlaceholder": "Search student name or email...",
     "filter": "Filter",
@@ -405,7 +416,6 @@
     "bulkTerminateConfirm": "Terminate {count} in-progress attempt(s)?\n\nScore will be zeroed and students can no longer submit.",
     "clearSelection": "Clear selection"
   },
-
   "AttemptRow": {
     "submitted": "Submitted",
     "terminated": "Terminated",
@@ -430,7 +440,6 @@
     "saveScore": "Save Score",
     "invalidScore": "Invalid score"
   },
-
   "GradeForm": {
     "currentScore": "Current Score",
     "mcq": "MCQ:",
@@ -449,7 +458,6 @@
     "saving": "Saving...",
     "saveGrade": "Save Grade"
   },
-
   "GradePage": {
     "notOwner": "You are not the owner of this attempt.",
     "backToAttempts": "Back to attempts",
@@ -458,7 +466,6 @@
     "pending": "Pending",
     "auto": "Auto"
   },
-
   "Result": {
     "pendingGrading": "Pending Grading",
     "pendingGradingDesc": "Your teacher needs to grade essay questions.",
@@ -486,7 +493,6 @@
     "back": "Back",
     "goToRoom": "Go to Room"
   },
-
   "ExcelImport": {
     "title": "Import from Excel / CSV",
     "subtitle": "Bulk-add questions in one shot",
@@ -500,14 +506,14 @@
     "requiredColumns": "Required columns:",
     "hintCorrect": "= A / B / C / D (for MCQ).",
     "hintType": "= multiple_choice or essay.",
-    "hintEssay": "Essay: use word_limit_min, word_limit_max, rubric."
+    "hintEssay": "Essay: use word_limit_min, word_limit_max, rubric.",
+    "importedPartial": "{count} imported, {failed} skipped. First problem: row {row} — {reason}"
   },
   "Students": {
     "title": "My Students",
     "subtitle": "{active} active",
     "subtitleWithPending": "{active} active • {pending} pending deletion"
   },
-
   "StudentsList": {
     "pendingDeletionTitle": "Pending Deletion",
     "pendingDeletionDesc": "Accounts scheduled for permanent deletion. Restore within 7 days.",
@@ -524,7 +530,6 @@
     "noMatch": "No matches",
     "noMatchDesc": "Try resetting the search or filter."
   },
-
   "DeleteStudent": {
     "buttonLabel": "Delete",
     "title": "Delete Student",
@@ -541,7 +546,6 @@
     "deleting": "Deleting...",
     "delete": "Delete"
   },
-
   "PendingDeletion": {
     "restore": "Restore",
     "deletesTomorrow": "Deletes tomorrow!",
@@ -551,7 +555,6 @@
     "cancel": "Cancel",
     "restoring": "Restoring..."
   },
-
   "BulkImport": {
     "buttonLabel": "Bulk Import",
     "title": "Bulk Import Students",
@@ -587,7 +590,6 @@
     "printHint": "Give the password to each student. Remind them to change it after logging in.",
     "failedRowsPrint": "Failed rows (not created):"
   },
-
   "History": {
     "title": "My Quiz History",
     "subtitle": "All quizzes you have taken",
@@ -596,7 +598,6 @@
     "bestScore": "Best Score",
     "terminated": "Terminated"
   },
-
   "HistoryList": {
     "searchPlaceholder": "Search quiz or room...",
     "filter": "Filter",
@@ -619,7 +620,6 @@
     "statusSubmitted": "Submitted",
     "statusTerminated": "Terminated"
   },
-
   "ResetPassword": {
     "buttonLabel": "Reset Password",
     "title": "Reset Password",
@@ -671,20 +671,17 @@
     "notAccessible": "You don't have access to this guide.",
     "helpfulFooter": "Was this helpful? If you have questions, contact IT support."
   },
-
   "HelpRoles": {
     "super_admin": "Super Admin",
     "teacher": "Teacher",
     "student": "Student"
   },
-
   "PendingPhotos": {
     "title": "Pending Photos",
     "subtitle": "Review student profile photos",
     "noPhotos": "No pending photos",
     "noPhotosDesc": "No students have uploaded photos yet."
   },
-
   "PendingPhotoCard": {
     "uploaded": "Uploaded",
     "recently": "recently",
@@ -726,7 +723,6 @@
     "manageUsers": "Manage Users",
     "manageUsersDesc": "Create, edit, and manage accounts"
   },
-
   "AdminUsers": {
     "title": "User Management",
     "subtitle": "Manage teachers and students",
@@ -735,7 +731,6 @@
     "students": "Students",
     "back": "Back"
   },
-
   "UsersList": {
     "searchPlaceholder": "Search by name or email...",
     "filter": "Filter",
@@ -751,7 +746,6 @@
     "noMatch": "No matches",
     "noMatchDesc": "Try resetting the search or filter."
   },
-
   "UserRow": {
     "admin": "Admin",
     "teacher": "Teacher",
@@ -764,7 +758,14 @@
     "password": "Password",
     "signIn": "Sign In",
     "signingIn": "Signing in...",
-    "footerNote": "Accounts are created by your admin or teacher."
+    "footerNote": "Accounts are created by your admin or teacher.",
+    "errors": {
+      "invalid": "Wrong email or password.",
+      "banned": "This account is disabled. Please contact your teacher or admin.",
+      "rateLimited": "Too many attempts. Please wait a minute and try again.",
+      "network": "Can't reach the server. Check your internet connection.",
+      "generic": "Couldn't sign in. Please try again."
+    }
   },
   "Roles": {
     "super_admin": "Super Admin",

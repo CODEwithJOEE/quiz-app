@@ -11,7 +11,7 @@ import {
   HelpCircle,
   type LucideIcon,
 } from "lucide-react";
-import { getCurrentProfile } from "@/lib/auth";
+import { getCachedProfile } from "@/lib/auth";
 import { getArticlesForRole } from "./content";
 import { Card } from "@/components/ui/Card";
 import { setRequestLocale, getTranslations } from "next-intl/server";
@@ -34,7 +34,7 @@ export default async function HelpPage({
   const t = await getTranslations("Help");
   const tRoles = await getTranslations("HelpRoles");
 
-  const me = await getCurrentProfile();
+  const me = await getCachedProfile();
   if (!me) {
     redirect({ href: "/login", locale });
     return null;

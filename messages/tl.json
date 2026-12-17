@@ -58,7 +58,6 @@
     "english": "Ingles",
     "tagalog": "Tagalog"
   },
-
   "Theme": {
     "light": "Maliwanag",
     "dark": "Madilim",
@@ -122,7 +121,6 @@
     "decline": "Tanggihan",
     "accept": "Tanggapin"
   },
-
   "Rooms": {
     "myRooms": "Aking mga Silid",
     "roomCount": "{count, plural, =0 {Walang silid} =1 {1 silid} other {# silid}}",
@@ -145,7 +143,6 @@
     "creating": "Gumagawa...",
     "backToRooms": "Bumalik sa mga silid"
   },
-
   "RoomDetail": {
     "quizzes": "Mga Pagsusulit",
     "availableQuizzes": "Mga Available na Pagsusulit",
@@ -164,7 +161,6 @@
     "available": "Available",
     "pendingCount": "Naghihintay"
   },
-
   "InvitePanel": {
     "title": "Mag-imbita ng Estudyante",
     "myStudents": "Aking mga Estudyante ({count})",
@@ -185,9 +181,14 @@
     "invited": "Na-imbita ang {count} estudyante.",
     "of": "ng",
     "selectAll": "Piliin lahat ({count})",
-    "deselectAll": "I-deselect lahat"
+    "deselectAll": "I-deselect lahat",
+    "invitedSkipped": "Na-invite ang {count} student. {skipped} ang nasa room na o na-invite na.",
+    "grade": "Grade",
+    "allGrades": "Lahat ng grade",
+    "noGrade": "Walang grade",
+    "declinedBefore": "Nag-decline dati",
+    "otherGradesHidden": "May {count} estudyante mula sa ibang grade na nakatago."
   },
-
   "RoomEdit": {
     "edit": "I-edit",
     "title": "I-edit ang Silid",
@@ -202,7 +203,6 @@
     "saveChanges": "I-save ang mga Pagbabago",
     "nameRequired": "Kailangan ang pangalan ng silid"
   },
-
   "DeleteRoom": {
     "button": "Burahin ang Silid",
     "title": "Burahin ang silid na ito?",
@@ -211,7 +211,6 @@
     "deleting": "Binubura...",
     "confirm": "Oo, Burahin"
   },
-
   "RemoveStudent": {
     "title": "Alisin ang Estudyante",
     "success": "Inalis sa silid",
@@ -232,7 +231,6 @@
     "removingN": "Inaalis...",
     "removedN": "Inalis ang {count} estudyante"
   },
-
   "Classmates": {
     "title": "Mga Kaklase",
     "searchPlaceholder": "Maghanap ng kaklase...",
@@ -241,7 +239,6 @@
     "noMatch": "Walang tumutugma",
     "noMatchDesc": "Subukan i-reset ang search."
   },
-
   "QuizCreate": {
     "title": "Gumawa ng Bagong Pagsusulit",
     "subtitle": "Punan ang mga detalye sa ibaba",
@@ -273,13 +270,11 @@
     "statusInProgress": "Isinasagawa",
     "statusAvailable": "Available"
   },
-
   "QuizStatus": {
     "published": "Nai-publish",
     "closed": "Sarado",
     "draft": "Draft"
   },
-
   "QuizEditor": {
     "questions": "Mga Tanong",
     "totalPoints": "Kabuuang Puntos",
@@ -316,9 +311,15 @@
     "manualGrading": "⚠️ Kailangan ng manual grading",
     "pointsShort": "pt(s)",
     "errorMinOptions": "Kailangan at least 2 pagpipilian.",
-    "backToRoom": "Bumalik sa silid"
+    "backToRoom": "Bumalik sa silid",
+    "edit": "I-edit",
+    "save": "I-save",
+    "saving": "Sine-save...",
+    "cancel": "Kanselahin",
+    "addOption": "Magdagdag ng option",
+    "removeOption": "Alisin ang option",
+    "lockedBanner": "May mga estudyante nang nagsimula sa quiz na ito. Pwede pang ayusin ang mga typo sa text, pero hindi na pwedeng magdagdag, magbura, o magpalit ng puntos ng mga tanong."
   },
-
   "QuizStudentView": {
     "questions": "Mga Tanong",
     "timeLimit": "Limitasyon sa Oras",
@@ -331,7 +332,6 @@
     "starting": "Nagsisimula...",
     "startQuiz": "Simulan ang Pagsusulit"
   },
-
   "QuizRunner": {
     "questionOf": "T{current} / {total}",
     "answered": "{count} nasagot",
@@ -351,9 +351,19 @@
     "antiCheatWarning": "🚫 Huwag lumipat ng tab, mag-minimize, o lumabas ng fullscreen.",
     "submitConfirmAnswered": "Isumite na ang pagsusulit mo?",
     "submitConfirmUnanswered": "May {count} pang unanswered na tanong. Isumite pa rin?",
-    "noQuestions": "Walang mga tanong."
+    "noQuestions": "Walang mga tanong.",
+    "saving": "Sine-save…",
+    "saved": "Na-save",
+    "saveError": "Hindi na-save — i-check ang internet mo.",
+    "retrySave": "Subukan ulit",
+    "confirmSubmit": "Oo, isumite",
+    "cancel": "Kanselahin",
+    "saveFailedSubmit": "May mga sagot na hindi na-save. I-check ang internet mo at subukan ulit.",
+    "submitFailed": "Hindi na-submit ang quiz mo. I-check ang internet mo at pindutin ulit ang Submit.",
+    "retrySubmit": "Subukan ulit",
+    "timeUp": "Tapos na ang oras — sinusumite ang mga sagot mo…",
+    "resumedWarning": "May {count} ka nang paglabag sa quiz na ito."
   },
-
   "QuizPage": {
     "loadError": "Hindi ma-load ang pagsusulit",
     "loadErrorDesc": "Baka na-delete na ito ng teacher mo. Kontakin siya para sa clarification.",
@@ -373,9 +383,9 @@
     "avgScore": "Avg na Score",
     "violations": "Mga Paglabag",
     "allAttempts": "Lahat ng Attempts",
-    "notOwner": "Hindi ka owner ng pagsusulit na ito."
+    "notOwner": "Hindi ka owner ng pagsusulit na ito.",
+    "needsGrading": "Kailangang i-grade"
   },
-
   "AttemptsList": {
     "searchPlaceholder": "Maghanap ng pangalan o email ng estudyante...",
     "filter": "Filter",
@@ -406,7 +416,6 @@
     "bulkTerminateConfirm": "I-terminate ang {count} in-progress attempt(s)?\n\nMag-zero ang score at hindi na makakapag-submit ang mga estudyante.",
     "clearSelection": "I-clear ang seleksyon"
   },
-
   "AttemptRow": {
     "submitted": "Nasumite",
     "terminated": "Tinapos",
@@ -431,7 +440,6 @@
     "saveScore": "I-save ang Score",
     "invalidScore": "Hindi valid ang score"
   },
-
   "GradeForm": {
     "currentScore": "Kasalukuyang Score",
     "mcq": "MCQ:",
@@ -450,7 +458,6 @@
     "saving": "Sine-save...",
     "saveGrade": "I-save ang Grade"
   },
-
   "GradePage": {
     "notOwner": "Hindi ka owner ng attempt na ito.",
     "backToAttempts": "Bumalik sa attempts",
@@ -459,7 +466,6 @@
     "pending": "Naghihintay",
     "auto": "Auto"
   },
-
   "Result": {
     "pendingGrading": "Naghihintay ng Grading",
     "pendingGradingDesc": "Kailangan i-grade ng teacher mo ang mga essay question.",
@@ -487,7 +493,6 @@
     "back": "Bumalik",
     "goToRoom": "Pumunta sa Silid"
   },
-
   "ExcelImport": {
     "title": "Mag-import mula Excel / CSV",
     "subtitle": "Maramihang tanong sa isang upload",
@@ -501,14 +506,14 @@
     "requiredColumns": "Mga kailangang column:",
     "hintCorrect": "= A / B / C / D (para sa MCQ).",
     "hintType": "= multiple_choice o essay.",
-    "hintEssay": "Sanaysay: gamitin ang word_limit_min, word_limit_max, rubric."
+    "hintEssay": "Sanaysay: gamitin ang word_limit_min, word_limit_max, rubric.",
+    "importedPartial": "{count} ang na-import, {failed} ang nilaktawan. Unang problema: row {row} — {reason}"
   },
   "Students": {
     "title": "Aking mga Estudyante",
     "subtitle": "{active} aktibo",
     "subtitleWithPending": "{active} aktibo • {pending} naka-schedule for deletion"
   },
-
   "StudentsList": {
     "pendingDeletionTitle": "Naka-schedule for Deletion",
     "pendingDeletionDesc": "Mga account na naka-schedule para permanent delete. I-restore within 7 days.",
@@ -525,7 +530,6 @@
     "noMatch": "Walang tumutugma",
     "noMatchDesc": "Subukan i-reset ang search o filter."
   },
-
   "DeleteStudent": {
     "buttonLabel": "Burahin",
     "title": "Burahin ang Estudyante",
@@ -542,7 +546,6 @@
     "deleting": "Binubura...",
     "delete": "Burahin"
   },
-
   "PendingDeletion": {
     "restore": "I-restore",
     "deletesTomorrow": "Mabubura na bukas!",
@@ -552,7 +555,6 @@
     "cancel": "Kanselahin",
     "restoring": "Nagre-restore..."
   },
-
   "BulkImport": {
     "buttonLabel": "Bulk Import",
     "title": "Bulk Import ng Estudyante",
@@ -588,7 +590,6 @@
     "printHint": "Ibigay ang password sa bawat estudyante. Paalalahanan silang palitan ito pagkatapos mag-login.",
     "failedRowsPrint": "Mga bigong rows (hindi nagawa):"
   },
-
   "History": {
     "title": "Aking Kasaysayan ng Pagsusulit",
     "subtitle": "Lahat ng pagsusulit na na-take mo",
@@ -597,7 +598,6 @@
     "bestScore": "Pinakamataas na Score",
     "terminated": "Tinapos"
   },
-
   "HistoryList": {
     "searchPlaceholder": "Maghanap ng quiz o silid...",
     "filter": "Filter",
@@ -620,7 +620,6 @@
     "statusSubmitted": "Nasumite",
     "statusTerminated": "Tinapos"
   },
-
   "ResetPassword": {
     "buttonLabel": "I-reset ang Password",
     "title": "I-reset ang Password",
@@ -672,20 +671,17 @@
     "notAccessible": "Hindi mo accessible ang guide na ito.",
     "helpfulFooter": "Nakatulong ba? Kung may tanong, kontakin ang IT support."
   },
-
   "HelpRoles": {
     "super_admin": "Punong Admin",
     "teacher": "Guro",
     "student": "Estudyante"
   },
-
   "PendingPhotos": {
     "title": "Naghihintay na Larawan",
     "subtitle": "Suriin ang mga larawan ng estudyante",
     "noPhotos": "Walang naghihintay na larawan",
     "noPhotosDesc": "Wala pang estudyanteng nag-upload ng larawan."
   },
-
   "PendingPhotoCard": {
     "uploaded": "Na-upload",
     "recently": "kani-kanina lang",
@@ -727,7 +723,6 @@
     "manageUsers": "Pamahalaan ang mga User",
     "manageUsersDesc": "Gumawa, i-edit, at pamahalaan ang mga account"
   },
-
   "AdminUsers": {
     "title": "Pamamahala ng User",
     "subtitle": "Pamahalaan ang mga guro at estudyante",
@@ -736,7 +731,6 @@
     "students": "Mga Estudyante",
     "back": "Bumalik"
   },
-
   "UsersList": {
     "searchPlaceholder": "Maghanap gamit ang pangalan o email...",
     "filter": "Filter",
@@ -752,7 +746,6 @@
     "noMatch": "Walang tumutugma",
     "noMatchDesc": "Subukan i-reset ang search o filter."
   },
-
   "UserRow": {
     "admin": "Admin",
     "teacher": "Guro",
@@ -765,7 +758,14 @@
     "password": "Password",
     "signIn": "Mag-sign In",
     "signingIn": "Nag-sign in...",
-    "footerNote": "Ang mga account ay ginagawa ng admin o teacher mo."
+    "footerNote": "Ang mga account ay ginagawa ng admin o teacher mo.",
+    "errors": {
+      "invalid": "Mali ang email o password.",
+      "banned": "Naka-disable ang account na ito. Makipag-ugnayan sa teacher o admin.",
+      "rateLimited": "Masyadong maraming subok. Maghintay ng isang minuto at subukan ulit.",
+      "network": "Hindi maabot ang server. I-check ang internet mo.",
+      "generic": "Hindi nakapag-sign in. Subukan ulit."
+    }
   },
   "Roles": {
     "super_admin": "Punong Admin",

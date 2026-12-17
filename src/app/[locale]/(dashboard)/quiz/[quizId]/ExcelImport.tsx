@@ -44,10 +44,20 @@ export default function ExcelImport({ quizId }: { quizId: string }) {
         if (res?.error) {
           setMessage({ type: "err", text: res.error });
         } else {
-          setMessage({
-            type: "ok",
-            text: t("imported", { count: res.inserted ?? 0 }),
-          });
+          const skipped = res.failed ?? [];
+          setMessage(
+            skipped.length > 0
+              ? {
+                  type: "err",
+                  text: t("importedPartial", {
+                    count: res.inserted ?? 0,
+                    failed: skipped.length,
+                    row: skipped[0].row,
+                    reason: skipped[0].reason,
+                  }),
+                }
+              : { type: "ok", text: t("imported", { count: res.inserted ?? 0 }) },
+          );
           router.refresh();
         }
         setFileName(null);

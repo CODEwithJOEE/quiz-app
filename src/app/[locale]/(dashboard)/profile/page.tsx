@@ -1,6 +1,6 @@
 export const dynamic = "force-dynamic";
 
-import { getCurrentProfile } from "@/lib/auth";
+import { getCachedProfile } from "@/lib/auth";
 import { redirect, Link } from "@/i18n/navigation";
 import {
   User,
@@ -46,7 +46,7 @@ export default async function ProfilePage({
   const t = await getTranslations("Profile");
   const tRoles = await getTranslations("Roles");
 
-  const me = await getCurrentProfile();
+  const me = await getCachedProfile();
   if (!me) {
     redirect({ href: "/login", locale });
     return null;

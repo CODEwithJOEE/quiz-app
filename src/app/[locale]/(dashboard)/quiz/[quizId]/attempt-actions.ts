@@ -5,107 +5,50 @@ import { createClient } from "@/lib/supabase/server";
 import { getCurrentProfile } from "@/lib/auth";
 
 // =====================================================
+// Student writes go through SECURITY DEFINER database functions
+// (supabase/migrations/20261214000000_harden_rls.sql). Students have
+// no direct INSERT/UPDATE rights on attempts/answers, so scoring,
+// ownership, time-limit and option<->question checks live in the DB.
+// =====================================================
+type RpcResult = { ok?: boolean; error?: string; code?: string; [k: string]: any };
+
+const RPC_MESSAGES: Record<string, string> = {
+  forbidden: "Forbidden",
+  not_found: "Attempt not found",
+  inactive: "Attempt is no longer active",
+  closed: "Sarado na ang quiz na ito.",
+  not_member: "Wala ka na sa room na ito.",
+  time_up: "Tapos na ang oras.",
+  invalid_answer: "Invalid answer",
+  too_long: "Masyadong mahaba ang sagot.",
+  not_available: "Hindi pa available ang quiz na ito.",
+  already_done: "Tapos na ang attempt mo para sa quiz na ito.",
+  no_questions: "Walang questions ang quiz na ito.",
+};
+
+async function callRpc(
+  fn: string,
+  args: Record<string, unknown>,
+  overrides: Record<string, string> = {},
+): Promise<RpcResult> {
+  const supabase = await createClient();
+  const { data, error } = await supabase.rpc(fn, args);
+  if (error) return { error: error.message, code: "rpc_error" };
+  const res = (data ?? {}) as RpcResult;
+  if (res.error) {
+    return {
+      error: overrides[res.error] ?? RPC_MESSAGES[res.error] ?? res.error,
+      code: res.error,
+    };
+  }
+  return res;
+}
+
+// =====================================================
 // START OR RESUME an attempt
 // =====================================================
 export async function startAttempt(quizId: string) {
-  const me = await getCurrentProfile();
-  if (!me || me.role !== "student") return { error: "Forbidden" };
-
-  const supabase = await createClient();
-
-  // 1. Fetch quiz (may shuffle settings)
-  const { data: quiz } = await supabase
-    .from("quizzes")
-    .select(
-      "id, status, time_limit_minutes, shuffle_questions, shuffle_options",
-    )
-    .eq("id", quizId)
-    .single();
-
-  if (!quiz) return { error: "Quiz not found" };
-  if (quiz.status !== "published")
-    return { error: "Hindi pa available ang quiz na ito." };
-
-  // 2. Check existing attempt
-  const { data: existing } = await supabase
-    .from("attempts")
-    .select("id, status")
-    .eq("quiz_id", quizId)
-    .eq("student_id", me.id)
-    .maybeSingle();
-
-  if (existing) {
-    if (existing.status === "in_progress") {
-      return { ok: true, attemptId: existing.id, resumed: true };
-    }
-    return { error: "Tapos na ang attempt mo para sa quiz na ito." };
-  }
-
-  // 3. Fetch questions + options
-  const { data: questions } = await supabase
-    .from("questions")
-    .select("id, points, options ( id )")
-    .eq("quiz_id", quizId)
-    .order("order_index");
-
-  if (!questions || questions.length === 0) {
-    return { error: "Walang questions ang quiz na ito." };
-  }
-
-  const totalPoints = questions.reduce((s, q) => s + (q.points ?? 0), 0);
-
-  // 4. Generate shuffle orders
-  let questionOrder: string[] | null = null;
-  let optionOrder: Record<string, string[]> | null = null;
-
-  if ((quiz as any).shuffle_questions) {
-    questionOrder = shuffleArray(questions.map((q: any) => q.id));
-  }
-
-  if ((quiz as any).shuffle_options) {
-    optionOrder = {};
-    for (const q of questions) {
-      const opts = (q as any).options ?? [];
-      if (opts.length > 0) {
-        optionOrder[q.id] = shuffleArray(opts.map((o: any) => o.id));
-      }
-    }
-  }
-
-  // 5. Create the attempt
-  const { data: attempt, error } = await supabase
-    .from("attempts")
-    .insert({
-      quiz_id: quizId,
-      student_id: me.id,
-      status: "in_progress",
-      total_points: totalPoints,
-      question_order: questionOrder,
-      option_order: optionOrder,
-    })
-    .select("id")
-    .single();
-
-  if (error) return { error: error.message };
-
-  // ⬇️⬇️⬇️ 6. RETURN DITO — ito yung hinahanap mo ⬇️⬇️⬇️
-  return {
-    ok: true,
-    attemptId: attempt.id,
-    resumed: false,
-    questionOrder: questionOrder,
-    optionOrder: optionOrder,
-  };
-}
-
-// Helper function — nasa dulo ng file
-function shuffleArray<T>(arr: T[]): T[] {
-  const result = [...arr];
-  for (let i = result.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [result[i], result[j]] = [result[j], result[i]];
-  }
-  return result;
+  return callRpc("start_attempt", { p_quiz_id: quizId }, { not_found: "Quiz not found" });
 }
 
 // =====================================================
@@ -116,35 +59,60 @@ export async function saveAnswer(
   questionId: string,
   selectedOptionId: string,
 ) {
+  return callRpc("save_answer", {
+    p_attempt_id: attemptId,
+    p_question_id: questionId,
+    p_option_id: selectedOptionId,
+  });
+}
+
+// =====================================================
+// LOAD saved state of an attempt (resume after refresh)
+// Gives the client what it needs to rebuild the runner:
+// answers already saved, strikes already logged, and the
+// server clock so the countdown is based on started_at.
+// =====================================================
+export async function getAttemptState(attemptId: string) {
   const me = await getCurrentProfile();
   if (!me || me.role !== "student") return { error: "Forbidden" };
 
   const supabase = await createClient();
-
-  // Confirm attempt belongs to student and is in progress
   const { data: attempt } = await supabase
     .from("attempts")
-    .select("id, status")
+    .select("id, status, started_at")
     .eq("id", attemptId)
     .eq("student_id", me.id)
     .single();
-
   if (!attempt) return { error: "Attempt not found" };
-  if (attempt.status !== "in_progress")
-    return { error: "Attempt is no longer active" };
 
-  const { error } = await supabase.from("answers").upsert(
-    {
-      attempt_id: attemptId,
-      question_id: questionId,
-      selected_option_id: selectedOptionId,
-      answered_at: new Date().toISOString(),
-    },
-    { onConflict: "attempt_id,question_id" },
-  );
+  const [{ data: answers }, { count: strikes }] = await Promise.all([
+    supabase
+      .from("answers")
+      .select("question_id, selected_option_id, answer_text")
+      .eq("attempt_id", attemptId),
+    supabase
+      .from("integrity_events")
+      .select("id", { count: "exact", head: true })
+      .eq("attempt_id", attemptId)
+      .neq("event_type", "MAX_STRIKES_REACHED"),
+  ]);
 
-  if (error) return { error: error.message };
-  return { ok: true };
+  const selected: Record<string, string> = {};
+  const essays: Record<string, string> = {};
+  for (const a of answers ?? []) {
+    if (a.selected_option_id) selected[a.question_id] = a.selected_option_id;
+    if (a.answer_text) essays[a.question_id] = a.answer_text;
+  }
+
+  return {
+    ok: true as const,
+    status: attempt.status as string,
+    startedAt: attempt.started_at as string,
+    serverNow: new Date().toISOString(),
+    selected,
+    essays,
+    strikes: strikes ?? 0,
+  };
 }
 
 // =====================================================
@@ -181,126 +149,31 @@ export async function logIntegrityEvent(
 }
 
 // =====================================================
-// SUBMIT an attempt (server-side scoring)
+// SUBMIT an attempt (scored inside the database)
 // =====================================================
 export async function submitAttempt(
   attemptId: string,
   reason: "submitted" | "terminated" = "submitted",
 ) {
-  const me = await getCurrentProfile();
-  if (!me) return { error: "Forbidden" };
-
-  const supabase = await createClient();
-
-  const { data: attempt } = await supabase
-    .from("attempts")
-    .select("id, student_id, status, quiz_id, total_points")
-    .eq("id", attemptId)
-    .single();
-
-  if (!attempt) return { error: "Attempt not found" };
-  if (me.role === "student" && attempt.student_id !== me.id)
-    return { error: "Forbidden" };
-  if (attempt.status !== "in_progress") return { ok: true, alreadyDone: true };
-
-  // Compute score — MCQ lang auto-graded
-  const { data: answers } = await supabase
-    .from("answers")
-    .select(
-      `
-      id, question_id, selected_option_id, answer_text,
-      questions ( points, question_type ),
-      options:selected_option_id ( is_correct )
-    `,
-    )
-    .eq("attempt_id", attemptId);
-
-  let score = 0;
-  let hasEssay = false;
-
-  for (const a of answers ?? []) {
-    const qType = (a as any).questions?.question_type ?? "multiple_choice";
-    const points = (a as any).questions?.points ?? 0;
-
-    if (qType === "essay") {
-      hasEssay = true;
-      // Hindi pa auto-grade — set is_correct to null
-      await supabase
-        .from("answers")
-        .update({ is_correct: null })
-        .eq("id", a.id);
-    } else {
-      const isCorrect = (a as any).options?.is_correct === true;
-      if (isCorrect) score += points;
-      await supabase
-        .from("answers")
-        .update({ is_correct: isCorrect })
-        .eq("id", a.id);
-    }
-  }
-
-  // Grading status
-  const gradingStatus = hasEssay ? "pending" : "auto";
-
-  const { error } = await supabase
-    .from("attempts")
-    .update({
-      status: reason === "terminated" ? "terminated" : "submitted",
-      score,
-      submitted_at: new Date().toISOString(),
-      termination_reason:
-        reason === "terminated" ? "integrity_violation" : null,
-      grading_status: gradingStatus,
-    })
-    .eq("id", attemptId);
-
-  if (error) return { error: error.message };
-
-  revalidatePath(`/quiz/${attempt.quiz_id}`);
+  if (reason === "terminated") return terminateAttempt(attemptId, "terminated");
+  const res = await callRpc("submit_attempt", { p_attempt_id: attemptId });
+  if (res.error) return res;
   return {
     ok: true,
-    score,
-    total: attempt.total_points,
-    gradingStatus,
+    alreadyDone: res.alreadyDone,
+    score: res.score,
+    total: res.total,
+    gradingStatus: res.gradingStatus,
   };
 }
 
 // =====================================================
-// TERMINATE (called by client when 3rd violation hit)
+// TERMINATE (called by client when max strikes hit)
 // =====================================================
 export async function terminateAttempt(attemptId: string, reason: string) {
-  const me = await getCurrentProfile();
-  if (!me || me.role !== "student") return { error: "Forbidden" };
-
-  const supabase = await createClient();
-
-  // Verify ownership + in_progress
-  const { data: attempt } = await supabase
-    .from("attempts")
-    .select("id, student_id, status, quiz_id, total_points")
-    .eq("id", attemptId)
-    .eq("student_id", me.id)
-    .single();
-
-  if (!attempt) return { error: "Attempt not found" };
-  if (attempt.status !== "in_progress") return { ok: true, alreadyDone: true };
-
-  // Zero out the score
-  const { error } = await supabase
-    .from("attempts")
-    .update({
-      status: "terminated",
-      score: 0,
-      submitted_at: new Date().toISOString(),
-      termination_reason: reason,
-    })
-    .eq("id", attemptId);
-
-  if (error) return { error: error.message };
-
-  revalidatePath(`/quiz/${attempt.quiz_id}`);
-  return { ok: true, terminated: true };
+  return callRpc("terminate_attempt", { p_attempt_id: attemptId, p_reason: reason });
 }
+
 export async function teacherTerminateAttempt(
   attemptId: string,
   reason: string,
@@ -373,6 +246,9 @@ export async function teacherOverrideScore(
   const teacherId = (attempt as any).quizzes?.rooms?.teacher_id;
   if (teacherId !== me.id) return { error: "Forbidden" };
 
+  if (typeof newScore !== "number" || !Number.isFinite(newScore)) {
+    return { error: "Score must be a number" };
+  }
   if (newScore < 0 || newScore > attempt.total_points) {
     return { error: `Score must be between 0 and ${attempt.total_points}` };
   }
@@ -457,34 +333,9 @@ export async function saveEssayAnswer(
   questionId: string,
   answerText: string,
 ) {
-  const me = await getCurrentProfile();
-  if (!me || me.role !== "student") return { error: "Forbidden" };
-
-  const supabase = await createClient();
-
-  // Confirm attempt ownership + in_progress
-  const { data: attempt } = await supabase
-    .from("attempts")
-    .select("id, status")
-    .eq("id", attemptId)
-    .eq("student_id", me.id)
-    .single();
-
-  if (!attempt) return { error: "Attempt not found" };
-  if (attempt.status !== "in_progress")
-    return { error: "Attempt is no longer active" };
-
-  // Upsert essay answer
-  const { error } = await supabase.from("answers").upsert(
-    {
-      attempt_id: attemptId,
-      question_id: questionId,
-      answer_text: answerText,
-      answered_at: new Date().toISOString(),
-    },
-    { onConflict: "attempt_id,question_id" },
-  );
-
-  if (error) return { error: error.message };
-  return { ok: true };
+  return callRpc("save_essay_answer", {
+    p_attempt_id: attemptId,
+    p_question_id: questionId,
+    p_text: answerText,
+  });
 }

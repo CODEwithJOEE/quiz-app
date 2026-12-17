@@ -11,7 +11,7 @@ import {
   EyeOff,
   Ban,
 } from "lucide-react";
-import { startAttempt } from "./attempt-actions";
+import { startAttempt, getAttemptState } from "./attempt-actions";
 import QuizRunner from "./QuizRunner";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
@@ -22,6 +22,13 @@ export default function QuizStudentView({ quiz }: { quiz: any }) {
   const [error, setError] = useState<string | null>(null);
   const [attemptId, setAttemptId] = useState<string | null>(null);
   const [reorderedQuestions, setReorderedQuestions] = useState(quiz.questions);
+  const [resume, setResume] = useState<{
+    deadlineAt: number | null;
+    initialSecondsLeft: number | null;
+    selected: Record<string, string>;
+    essays: Record<string, string>;
+    strikes: number;
+  } | null>(null);
 
   async function handleStart() {
     setLoading(true);
@@ -65,14 +72,42 @@ export default function QuizStudentView({ quiz }: { quiz: any }) {
       });
     }
 
+    // Load what is already saved + the server clock, so a refresh can
+    // never reset the timer, answers or strikes.
+    const st = await getAttemptState(res.attemptId!);
+    if (!st || "error" in st) {
+      setError(st?.error ?? "Could not load your attempt.");
+      return;
+    }
+    const clockOffset = Date.parse(st.serverNow) - Date.now(); // server - local
+    const limit = quiz.time_limit_minutes as number | null;
+    const deadlineAt = limit
+      ? Date.parse(st.startedAt) + limit * 60_000 - clockOffset
+      : null;
+    setResume({
+      deadlineAt,
+      initialSecondsLeft:
+        deadlineAt === null
+          ? null
+          : Math.max(0, Math.ceil((deadlineAt - Date.now()) / 1000)),
+      selected: st.selected,
+      essays: st.essays,
+      strikes: st.strikes,
+    });
+
     setReorderedQuestions(questions);
     setAttemptId(res.attemptId!);
   }
 
-  if (attemptId) {
+  if (attemptId && resume) {
     return (
       <QuizRunner
         attemptId={attemptId}
+        deadlineAt={resume.deadlineAt}
+        initialSecondsLeft={resume.initialSecondsLeft}
+        initialSelected={resume.selected}
+        initialEssays={resume.essays}
+        initialStrikes={resume.strikes}
         quiz={{
           id: quiz.id,
           title: quiz.title,

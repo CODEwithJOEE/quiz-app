@@ -14,6 +14,8 @@ type ViolationType =
 
 type Options = {
   maxStrikes?: number;
+  /** strikes already recorded for this attempt (e.g. before a refresh) */
+  initialStrikes?: number;
   enabled: boolean;
   onViolation: (type: ViolationType, count: number) => void;
   onMaxStrikes: (type: ViolationType, count: number) => void;
@@ -21,11 +23,12 @@ type Options = {
 
 export function useAntiCheat({
   maxStrikes = 3,
+  initialStrikes = 0,
   enabled,
   onViolation,
   onMaxStrikes,
 }: Options) {
-  const strikesRef = useRef(0);
+  const strikesRef = useRef(initialStrikes);
   const lastEventRef = useRef<number>(0);
   const [warning, setWarning] = useState<{
     type: ViolationType;

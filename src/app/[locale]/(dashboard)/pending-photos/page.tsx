@@ -3,7 +3,7 @@ export const dynamic = "force-dynamic";
 import { redirect } from "@/i18n/navigation";
 import { Camera } from "lucide-react";
 import { createClient } from "@/lib/supabase/server";
-import { getCurrentProfile } from "@/lib/auth";
+import { getCachedProfile } from "@/lib/auth";
 import { EmptyState } from "@/components/ui/EmptyState";
 import BackButton from "@/components/BackButton"; // ✅ ADD
 import PendingPhotoCard from "./PendingPhotoCard";
@@ -24,7 +24,7 @@ export default async function PendingPhotosPage({
   const { from } = await searchParams;
   const backHref = from ? decodeURIComponent(from) : "/home";
 
-  const me = await getCurrentProfile();
+  const me = await getCachedProfile();
   if (!me) {
     redirect({ href: "/login", locale });
     return null;

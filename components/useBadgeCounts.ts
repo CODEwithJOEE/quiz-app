@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
+import { useLiveChanges } from "@/lib/useLiveChanges";
 
 export type BadgeCounts = {
   home: number;
@@ -85,8 +86,20 @@ export function useBadgeCounts(role: string) {
     setCounts(newCounts);
   }, [role]);
 
+  // Invitations being sent / accepted / declined / removed update the badge
+  // right away (Realtime, with a polling fallback). Photo approvals still
+  // refresh on focus, on the 'badge-refresh' event and on the safety re-check.
+  useLiveChanges({
+    channel: `live-badges-${role}`,
+    tables: [{ table: "room_members" }],
+    onChange: fetchCounts,
+    enabled: role === "student" || role === "teacher",
+    refreshOnFocus: false, // the effect below already handles focus/visibility
+  });
+
   useEffect(() => {
-    // Initial fetch
+    // Initial fetch (data loads from the network after mount)
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     fetchCounts();
 
     // ✅ Refresh on window focus (user returns to tab)

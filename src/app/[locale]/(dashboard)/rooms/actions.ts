@@ -75,20 +75,50 @@ export async function inviteStudents(roomId: string, studentIds: string[]) {
     return { error: "Walang valid students sa selection" };
   }
 
-  // Upsert: kung may existing invitation, skip
-  const rows = students.map((s) => ({
-    room_id: roomId,
-    student_id: s.id,
-    status: "pending" as const,
-  }));
+  // Who is already in this room, and in what state?
+  const { data: existing, error: existingErr } = await supabase
+    .from("room_members")
+    .select("student_id, status")
+    .eq("room_id", roomId)
+    .in(
+      "student_id",
+      students.map((s) => s.id),
+    );
+  if (existingErr) return { error: existingErr.message };
 
-  const { error } = await supabase.from("room_members").upsert(rows, {
-    onConflict: "room_id,student_id",
-    ignoreDuplicates: true,
-  });
+  const statusById = new Map<string, string>(
+    (existing ?? []).map((e) => [e.student_id as string, e.status as string]),
+  );
+  const toInvite = students.filter((s) => !statusById.has(s.id));
+  // A student who declined can be invited again; pending/accepted are left alone.
+  const toReinvite = students.filter((s) => statusById.get(s.id) === "declined");
 
-  if (error) return { error: error.message };
+  if (toInvite.length > 0) {
+    const { error } = await supabase.from("room_members").insert(
+      toInvite.map((s) => ({
+        room_id: roomId,
+        student_id: s.id,
+        status: "pending" as const,
+      })),
+    );
+    if (error) return { error: error.message };
+  }
+
+  if (toReinvite.length > 0) {
+    const { error } = await supabase
+      .from("room_members")
+      .update({ status: "pending", joined_at: null })
+      .eq("room_id", roomId)
+      .in(
+        "student_id",
+        toReinvite.map((s) => s.id),
+      );
+    if (error) return { error: error.message };
+  }
+
+  const invited = toInvite.length + toReinvite.length;
+  const skipped = students.length - invited;
 
   revalidatePath(`/rooms/${roomId}`);
-  return { ok: true, invited: students.length };
+  return { ok: true, invited, reinvited: toReinvite.length, skipped };
 }

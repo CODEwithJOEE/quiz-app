@@ -39,8 +39,17 @@ export async function resetStudentPassword(
     .single();
 
   if (!student) return { error: "Student not found" };
-  if (student.role !== "student") {
-    return { error: "Pwedeng i-reset ang students lang" };
+  // Teachers reset their own students. A super_admin may also reset a
+  // teacher (otherwise a teacher who forgets a password is locked out).
+  // Nobody can reset a super_admin through the app.
+  const allowedTarget =
+    student.role === "student" ||
+    (student.role === "teacher" && me.role === "super_admin");
+  if (!allowedTarget) {
+    return { error: "Hindi mo pwedeng i-reset ang password ng account na ito" };
+  }
+  if (student.id === me.id) {
+    return { error: "Gamitin ang Change Password sa profile mo" };
   }
 
   // Teacher can only reset own students

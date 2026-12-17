@@ -1,4 +1,4 @@
-import { getCurrentProfile } from "@/lib/auth";
+import { getCachedProfile } from "@/lib/auth";
 import {
   getStudentPendingInvitationsCount,
   getTeacherPendingCount,
@@ -9,7 +9,7 @@ import { createClient } from "@/lib/supabase/server";
 import BottomNav, { type NavItem } from "./BottomNav";
 
 export default async function BottomNavServer() {
-  const me = await getCurrentProfile();
+  const me = await getCachedProfile();
   if (!me) return null;
 
   const t = await getTranslations("Nav");

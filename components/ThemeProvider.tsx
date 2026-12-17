@@ -20,9 +20,11 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   // Load from localStorage on mount
   useEffect(() => {
     const stored = localStorage.getItem("theme") as Theme | null;
-    if (stored) {
-      setThemeState(stored);
-    }
+    // localStorage only exists in the browser; reading it during render would
+    // make server and client HTML differ (hydration mismatch), so it is read
+    // once after mount.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (stored) setThemeState(stored);
     setMounted(true);
   }, []);
 

@@ -3,7 +3,7 @@ export const dynamic = "force-dynamic";
 import { redirect } from "@/i18n/navigation";
 import { Users, Shield, GraduationCap } from "lucide-react";
 import { createClient } from "@/lib/supabase/server";
-import { getCurrentProfile } from "@/lib/auth";
+import { getCachedProfile } from "@/lib/auth";
 import { attachSignedAvatarUrls } from "@/lib/avatars";
 import CreateUserForm from "@/components/CreateUserForm";
 import BackButton from "@/components/BackButton";
@@ -21,7 +21,7 @@ export default async function AdminUsersPage({
   setRequestLocale(locale);
   const t = await getTranslations("AdminUsers");
 
-  const me = await getCurrentProfile();
+  const me = await getCachedProfile();
   if (!me) {
     redirect({ href: "/home", locale });
     return null;

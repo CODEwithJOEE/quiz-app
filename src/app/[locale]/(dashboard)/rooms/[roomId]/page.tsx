@@ -11,13 +11,14 @@ import {
   UserPlus,
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/server";
-import { getCurrentProfile } from "@/lib/auth";
+import { getCachedProfile } from "@/lib/auth";
 import { attachSignedAvatarUrls } from "@/lib/avatars";
 import { Card } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { EmptyState } from "@/components/ui/EmptyState";
 import InviteStudentsPanel from "./InviteStudentsPanel";
+import { splitAvailable } from "@/lib/rooms/availableStudents";
 import DeleteRoomButton from "./DeleteRoomButton";
 import QuizStatusBadge from "@/components/QuizStatusBadge";
 import EditRoomModal from "./EditRoomModal";
@@ -25,6 +26,7 @@ import Collapsible from "@/components/ui/Collapsible";
 import RoomStudentsSection from "./RoomStudentsSection";
 import ClassmatesSection from "./ClassmatesSection";
 import { setRequestLocale, getTranslations } from "next-intl/server";
+import LiveRefresh from "@/components/LiveRefresh";
 
 export default async function RoomDetailPage({
   params,
@@ -35,7 +37,7 @@ export default async function RoomDetailPage({
   setRequestLocale(locale);
   const t = await getTranslations("RoomDetail");
 
-  const me = await getCurrentProfile();
+  const me = await getCachedProfile();
   if (!me) {
     redirect({ href: "/login", locale });
     return null;
@@ -49,7 +51,12 @@ export default async function RoomDetailPage({
     .eq("id", roomId)
     .single();
 
-  if (!room) notFound();
+  if (!room) {
+    // A student who was removed from this room can no longer read it:
+    // send them back to their rooms instead of a 404.
+    if (me.role === "student") redirect({ href: "/rooms", locale });
+    notFound();
+  }
   const isOwner = room.teacher_id === me.id;
 
   // =====================================================
@@ -65,8 +72,6 @@ export default async function RoomDetailPage({
     )
     .eq("room_id", roomId)
     .order("invited_at", { ascending: false });
-
-  const memberIds = new Set((members ?? []).map((m: any) => m.profiles?.id));
 
   // =====================================================
   // FETCH AVAILABLE STUDENTS
@@ -84,7 +89,8 @@ export default async function RoomDetailPage({
       .eq("created_by", me.id)
       .order("full_name");
 
-    myStudents = (ownStudents ?? []).filter((s: any) => !memberIds.has(s.id));
+    // Declined students stay available so they can be invited again.
+    myStudents = splitAvailable(ownStudents ?? [], members ?? []);
 
     const { data: everyone } = await supabase
       .from("profiles")
@@ -94,7 +100,7 @@ export default async function RoomDetailPage({
       .eq("role", "student")
       .order("full_name");
 
-    allStudents = (everyone ?? []).filter((s: any) => !memberIds.has(s.id));
+    allStudents = splitAvailable(everyone ?? [], members ?? []);
   }
 
   // =====================================================
@@ -153,6 +159,10 @@ export default async function RoomDetailPage({
 
   return (
     <div className="space-y-5">
+      <LiveRefresh
+        channel={`live-room-${room.id}`}
+        tables={[{ table: "room_members" }]}
+      />
       {/* Back + Room header */}
       <div className="flex items-center gap-2">
         <Link
@@ -260,6 +270,7 @@ export default async function RoomDetailPage({
           >
             <InviteStudentsPanel
               roomId={room.id}
+              roomName={room.name}
               availableStudents={myStudentsWithUrls}
               allStudents={allStudentsWithUrls}
               currentUserId={me.id}

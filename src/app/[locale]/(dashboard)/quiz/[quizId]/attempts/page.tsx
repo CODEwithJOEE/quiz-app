@@ -14,7 +14,7 @@ import {
   Hourglass,
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/server";
-import { getCurrentProfile } from "@/lib/auth";
+import { getCachedProfile } from "@/lib/auth";
 import { getQuizAttempts, getQuizSummary } from "@/lib/quiz/attempts";
 import { Card } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
@@ -30,7 +30,7 @@ export default async function QuizAttemptsPage({
   setRequestLocale(locale);
   const t = await getTranslations("Attempts");
 
-  const me = await getCurrentProfile();
+  const me = await getCachedProfile();
   if (!me) {
     redirect({ href: "/home", locale });
     return null;
@@ -111,6 +111,12 @@ export default async function QuizAttemptsPage({
             label={t("terminated")}
             value={summary.terminated}
             tone="red"
+          />
+          <StatCard
+            icon={<AlertTriangle className="w-4 h-4" />}
+            label={t("needsGrading")}
+            value={summary.pendingGrading}
+            tone={summary.pendingGrading > 0 ? "amber" : "gray"}
           />
           <StatCard
             icon={<Target className="w-4 h-4" />}

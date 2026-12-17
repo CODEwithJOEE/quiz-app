@@ -1,0 +1,1343 @@
+diff --git a/components/BottomNavServer.tsx b/components/BottomNavServer.tsx
+index 8534a0d..9520341 100644
+--- a/components/BottomNavServer.tsx
++++ b/components/BottomNavServer.tsx
+@@ -1,4 +1,4 @@
+-import { getCurrentProfile } from "@/lib/auth";
++import { getCachedProfile } from "@/lib/auth";
+ import {
+   getStudentPendingInvitationsCount,
+   getTeacherPendingCount,
+@@ -9,7 +9,7 @@ import { createClient } from "@/lib/supabase/server";
+ import BottomNav, { type NavItem } from "./BottomNav";
+ 
+ export default async function BottomNavServer() {
+-  const me = await getCurrentProfile();
++  const me = await getCachedProfile();
+   if (!me) return null;
+ 
+   const t = await getTranslations("Nav");
+diff --git a/components/ResetPasswordModal.tsx b/components/ResetPasswordModal.tsx
+index 929d00b..c39b08c 100644
+--- a/components/ResetPasswordModal.tsx
++++ b/components/ResetPasswordModal.tsx
+@@ -16,15 +16,7 @@ import {
+ import { resetStudentPassword } from "@/src/app/[locale]/(dashboard)/students/actions";
+ import { Button } from "@/components/ui/Button";
+ import { Input } from "@/components/ui/Input";
+-
+-function generatePassword() {
+-  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
+-  let pw = "";
+-  for (let i = 0; i < 10; i++) {
+-    pw += chars[Math.floor(Math.random() * chars.length)];
+-  }
+-  return pw;
+-}
++import { generatePassword } from "@/lib/password";
+ 
+ export default function ResetPasswordModal({
+   studentId,
+@@ -54,7 +46,7 @@ export default function ResetPasswordModal({
+   }
+ 
+   function handleGenerate() {
+-    setPassword(generatePassword());
++    setPassword(generatePassword(10));
+     setShowPw(true);
+     setError(null);
+     setCopied(false);
+diff --git a/components/ThemeProvider.tsx b/components/ThemeProvider.tsx
+index d5a57f6..e123b01 100644
+--- a/components/ThemeProvider.tsx
++++ b/components/ThemeProvider.tsx
+@@ -20,9 +20,11 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
+   // Load from localStorage on mount
+   useEffect(() => {
+     const stored = localStorage.getItem("theme") as Theme | null;
+-    if (stored) {
+-      setThemeState(stored);
+-    }
++    // localStorage only exists in the browser; reading it during render would
++    // make server and client HTML differ (hydration mismatch), so it is read
++    // once after mount.
++    // eslint-disable-next-line react-hooks/set-state-in-effect
++    if (stored) setThemeState(stored);
+     setMounted(true);
+   }, []);
+ 
+diff --git a/components/useBadgeCounts.ts b/components/useBadgeCounts.ts
+index 306f4ac..ec9bb60 100644
+--- a/components/useBadgeCounts.ts
++++ b/components/useBadgeCounts.ts
+@@ -86,7 +86,8 @@ export function useBadgeCounts(role: string) {
+   }, [role]);
+ 
+   useEffect(() => {
+-    // Initial fetch
++    // Initial fetch (data loads from the network after mount)
++    // eslint-disable-next-line react-hooks/set-state-in-effect
+     fetchCounts();
+ 
+     // ✅ Refresh on window focus (user returns to tab)
+diff --git a/lib/auth.ts b/lib/auth.ts
+index 32737cd..316f454 100644
+--- a/lib/auth.ts
++++ b/lib/auth.ts
+@@ -1,3 +1,4 @@
++import { cache } from "react";
+ import { createClient } from "@/lib/supabase/server";
+ 
+ export type Profile = {
+@@ -30,3 +31,11 @@ export async function getCurrentProfile(): Promise<Profile | null> {
+ 
+   return profile;
+ }
++
++/**
++ * Same as getCurrentProfile(), but computed once per request.
++ * Use it in pages / layouts / server components (the nav bar and the page
++ * both need the profile). Server ACTIONS keep using getCurrentProfile()
++ * so they always read fresh data after a change.
++ */
++export const getCachedProfile = cache(getCurrentProfile);
+diff --git a/lib/authErrors.test.ts b/lib/authErrors.test.ts
+new file mode 100644
+index 0000000..cff87dc
+--- /dev/null
++++ b/lib/authErrors.test.ts
+@@ -0,0 +1,14 @@
++import { describe, it, expect } from "vitest";
++import { loginErrorKey } from "./authErrors";
++
++describe("loginErrorKey", () => {
++  it.each([
++    [{ code: "invalid_credentials", message: "Invalid login credentials" }, "invalid"],
++    [{ message: "Invalid login credentials" }, "invalid"],
++    [{ code: "user_banned", message: "User is banned" }, "banned"],
++    [{ status: 429, message: "x" }, "rateLimited"],
++    [{ code: "over_request_rate_limit" }, "rateLimited"],
++    [{ message: "Failed to fetch" }, "network"],
++    [{ message: "something odd", code: "weird" }, "generic"],
++  ])("%j -> %s", (err, key) => expect(loginErrorKey(err)).toBe(key));
++});
+diff --git a/lib/authErrors.ts b/lib/authErrors.ts
+new file mode 100644
+index 0000000..d646df0
+--- /dev/null
++++ b/lib/authErrors.ts
+@@ -0,0 +1,12 @@
++// Map Supabase auth errors to a stable translation key (namespace "Login").
++export type LoginErrorKey = "invalid" | "banned" | "rateLimited" | "network" | "generic";
++
++export function loginErrorKey(err: { code?: string; status?: number; message?: string }): LoginErrorKey {
++  const code = err.code ?? "";
++  const msg = (err.message ?? "").toLowerCase();
++  if (code === "invalid_credentials" || msg.includes("invalid login credentials")) return "invalid";
++  if (code === "user_banned" || msg.includes("banned")) return "banned";
++  if (code.includes("rate_limit") || err.status === 429 || msg.includes("rate limit")) return "rateLimited";
++  if (msg.includes("fetch") || msg.includes("network") || err.status === 0) return "network";
++  return "generic";
++}
+diff --git a/lib/avatarFile.test.ts b/lib/avatarFile.test.ts
+new file mode 100644
+index 0000000..43eeff4
+--- /dev/null
++++ b/lib/avatarFile.test.ts
+@@ -0,0 +1,21 @@
++import { describe, it, expect } from "vitest";
++import { detectImageKind } from "./avatarFile";
++
++const b = (...n: number[]) => new Uint8Array(n);
++const webp = new Uint8Array([...Buffer.from("RIFF"), 1, 2, 3, 4, ...Buffer.from("WEBP"), 0]);
++
++describe("detectImageKind", () => {
++  it("recognises JPEG, PNG and WebP by content", () => {
++    expect(detectImageKind(b(0xff, 0xd8, 0xff, 0xe0))?.ext).toBe("jpg");
++    expect(detectImageKind(b(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0))?.mime).toBe("image/png");
++    expect(detectImageKind(webp)?.mime).toBe("image/webp");
++  });
++  it("rejects HTML, SVG, GIF, empty and truncated files even if they claim to be images", () => {
++    expect(detectImageKind(new Uint8Array(Buffer.from("<html><script>alert(1)</script>")))).toBeNull();
++    expect(detectImageKind(new Uint8Array(Buffer.from("<svg xmlns='http://www.w3.org/2000/svg'/>")))).toBeNull();
++    expect(detectImageKind(new Uint8Array(Buffer.from("GIF89a")))).toBeNull();
++    expect(detectImageKind(new Uint8Array())).toBeNull();
++    expect(detectImageKind(b(0xff, 0xd8))).toBeNull();
++    expect(detectImageKind(new Uint8Array([...Buffer.from("RIFF"), 1, 2, 3, 4, ...Buffer.from("WAVE")]))).toBeNull();
++  });
++});
+diff --git a/lib/avatarFile.ts b/lib/avatarFile.ts
+new file mode 100644
+index 0000000..01b3969
+--- /dev/null
++++ b/lib/avatarFile.ts
+@@ -0,0 +1,18 @@
++// Decide what an uploaded avatar REALLY is from its first bytes.
++// file.type and file.name come from the browser and can be faked.
++export type AvatarKind = { mime: "image/jpeg" | "image/png" | "image/webp"; ext: "jpg" | "png" | "webp" };
++
++export function detectImageKind(bytes: Uint8Array): AvatarKind | null {
++  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
++    return { mime: "image/jpeg", ext: "jpg" };
++  }
++  const png = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
++  if (bytes.length >= 8 && png.every((b, i) => bytes[i] === b)) {
++    return { mime: "image/png", ext: "png" };
++  }
++  const ascii = (from: number, s: string) => [...s].every((c, i) => bytes[from + i] === c.charCodeAt(0));
++  if (bytes.length >= 12 && ascii(0, "RIFF") && ascii(8, "WEBP")) {
++    return { mime: "image/webp", ext: "webp" };
++  }
++  return null;
++}
+diff --git a/lib/password.test.ts b/lib/password.test.ts
+new file mode 100644
+index 0000000..56be1dd
+--- /dev/null
++++ b/lib/password.test.ts
+@@ -0,0 +1,38 @@
++import { describe, it, expect, vi, afterEach } from "vitest";
++import { generatePassword, PASSWORD_ALPHABET } from "./password";
++
++afterEach(() => vi.restoreAllMocks());
++
++describe("generatePassword", () => {
++  it("has the requested length and only readable characters", () => {
++    for (const len of [8, 10, 16]) {
++      const pw = generatePassword(len);
++      expect(pw).toHaveLength(len);
++      expect([...pw].every((c) => PASSWORD_ALPHABET.includes(c))).toBe(true);
++    }
++    expect(PASSWORD_ALPHABET).not.toMatch(/[0O1lI]/);
++  });
++  it("never touches Math.random (predictable)", () => {
++    const spy = vi.spyOn(Math, "random").mockImplementation(() => { throw new Error("Math.random used"); });
++    expect(() => generatePassword(12)).not.toThrow();
++    expect(spy).not.toHaveBeenCalled();
++  });
++  it("draws from crypto.getRandomValues", () => {
++    const spy = vi.spyOn(globalThis.crypto, "getRandomValues");
++    generatePassword(8);
++    expect(spy).toHaveBeenCalled();
++  });
++  it("is not constant and every alphabet character can appear (no modulo-bias dead zones)", () => {
++    const seen = new Set<string>();
++    for (let i = 0; i < 400; i++) generatePassword(16).split("").forEach((c) => seen.add(c));
++    expect(seen.size).toBe(PASSWORD_ALPHABET.length);
++    expect(new Set(Array.from({ length: 50 }, () => generatePassword(8))).size).toBeGreaterThan(45);
++  });
++  it("rejects out-of-range random draws instead of folding them (unbiased)", () => {
++    // 54 does not divide 2^32; draws >= limit must be thrown away
++    const limit = Math.floor(0x100000000 / 54) * 54;
++    const draws = [0xffffffff, limit, 5]; // first two rejected, third -> index 5
++    vi.spyOn(globalThis.crypto, "getRandomValues").mockImplementation(((a: Uint32Array) => { a[0] = draws.shift()!; return a; }) as never);
++    expect(generatePassword(1)).toBe(PASSWORD_ALPHABET[5]);
++  });
++});
+diff --git a/lib/password.ts b/lib/password.ts
+new file mode 100644
+index 0000000..7a5c526
+--- /dev/null
++++ b/lib/password.ts
+@@ -0,0 +1,23 @@
++// Cryptographically secure password generator (browser + Node).
++// Math.random() is predictable and must never produce credentials.
++// Ambiguous characters (0 O 1 l I) are left out so passwords can be read from a slip.
++export const PASSWORD_ALPHABET =
++  "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
++
++/** Uniform integer in [0, max) using rejection sampling (no modulo bias). */
++function secureInt(max: number): number {
++  const buf = new Uint32Array(1);
++  const limit = Math.floor(0x100000000 / max) * max;
++  do {
++    globalThis.crypto.getRandomValues(buf);
++  } while (buf[0] >= limit);
++  return buf[0] % max;
++}
++
++export function generatePassword(length = 8): string {
++  let pw = "";
++  for (let i = 0; i < length; i++) {
++    pw += PASSWORD_ALPHABET[secureInt(PASSWORD_ALPHABET.length)];
++  }
++  return pw;
++}
+diff --git a/lib/quiz/attempts.ts b/lib/quiz/attempts.ts
+index 188f5f9..b3c4303 100644
+--- a/lib/quiz/attempts.ts
++++ b/lib/quiz/attempts.ts
+@@ -1,4 +1,5 @@
+ import { createClient } from "@/lib/supabase/server";
++import { summarizeAttempts } from "@/lib/quiz/summary";
+ 
+ export async function getQuizAttempts(quizId: string) {
+   const supabase = await createClient();
+@@ -25,33 +26,5 @@ export async function getQuizAttempts(quizId: string) {
+ }
+ 
+ export async function getQuizSummary(quizId: string) {
+-  const attempts = await getQuizAttempts(quizId);
+-
+-  const submitted = attempts.filter((a) => a.status === "submitted");
+-  const terminated = attempts.filter((a) => a.status === "terminated");
+-  const inProgress = attempts.filter((a) => a.status === "in_progress");
+-
+-  const scores = submitted.map((a) => a.score);
+-  const avgScore =
+-    scores.length > 0
+-      ? Math.round(scores.reduce((s, x) => s + x, 0) / scores.length)
+-      : 0;
+-
+-  const totalPoints = attempts[0]?.total_points ?? 0;
+-  const passThreshold = totalPoints * 0.6;
+-  const passed = submitted.filter((a) => a.score >= passThreshold).length;
+-
+-  const withViolations = attempts.filter((a) => a.integrity_count > 0).length;
+-
+-  return {
+-    total: attempts.length,
+-    submitted: submitted.length,
+-    terminated: terminated.length,
+-    inProgress: inProgress.length,
+-    passed,
+-    failed: submitted.length - passed,
+-    avgScore,
+-    totalPoints,
+-    withViolations,
+-  };
++  return summarizeAttempts(await getQuizAttempts(quizId));
+ }
+diff --git a/lib/quiz/summary.test.ts b/lib/quiz/summary.test.ts
+new file mode 100644
+index 0000000..e614d29
+--- /dev/null
++++ b/lib/quiz/summary.test.ts
+@@ -0,0 +1,33 @@
++import { describe, it, expect } from "vitest";
++import { summarizeAttempts, type AttemptLike } from "./summary";
++
++const a = (over: Partial<AttemptLike>): AttemptLike => ({ status: "submitted", score: 0, total_points: 20, grading_status: "auto", integrity_count: 0, ...over });
++
++describe("summarizeAttempts", () => {
++  it("counts statuses and violations", () => {
++    const s = summarizeAttempts([a({}), a({ status: "terminated", integrity_count: 3 }), a({ status: "in_progress" })]);
++    expect([s.total, s.submitted, s.terminated, s.inProgress, s.withViolations]).toEqual([3, 1, 1, 1, 1]);
++  });
++  it("pass mark is 60% of the total", () => {
++    const s = summarizeAttempts([a({ score: 12 }), a({ score: 11 }), a({ score: 20 })]);
++    expect(s.passed).toBe(2); expect(s.failed).toBe(1);
++  });
++  it("essays still waiting for the teacher are NOT counted as failed or averaged", () => {
++    const s = summarizeAttempts([a({ score: 20 }), a({ score: 2, grading_status: "pending" }), a({ score: 2, grading_status: "pending" })]);
++    expect(s.pendingGrading).toBe(2);
++    expect(s.failed).toBe(0); expect(s.passed).toBe(1);
++    expect(s.avgScore).toBe(20); // not dragged down by partial scores
++  });
++  it("average keeps one decimal instead of rounding to whole points", () => {
++    expect(summarizeAttempts([a({ score: 7 }), a({ score: 8 })]).avgScore).toBe(7.5);
++  });
++  it("terminated attempts do not affect average / pass / fail", () => {
++    const s = summarizeAttempts([a({ score: 20 }), a({ status: "terminated", score: 0 })]);
++    expect(s.avgScore).toBe(20); expect(s.failed).toBe(0);
++  });
++  it("uses the largest total_points and handles empty / zero totals", () => {
++    expect(summarizeAttempts([a({ total_points: 10, score: 10 }), a({ total_points: 20, score: 20 })]).totalPoints).toBe(20);
++    expect(summarizeAttempts([])).toMatchObject({ total: 0, avgScore: 0, totalPoints: 0, passed: 0, failed: 0 });
++    expect(summarizeAttempts([a({ total_points: 0, score: 0 })]).failed).toBe(1);
++  });
++});
+diff --git a/lib/quiz/summary.ts b/lib/quiz/summary.ts
+new file mode 100644
+index 0000000..6677354
+--- /dev/null
++++ b/lib/quiz/summary.ts
+@@ -0,0 +1,41 @@
++// Pure statistics for a quiz's attempts (kept separate so it is easy to test).
++export const PASS_PERCENT = 60;
++
++export type AttemptLike = {
++  status: string;
++  score: number;
++  total_points: number;
++  grading_status: string | null;
++  integrity_count: number;
++};
++
++export function summarizeAttempts(attempts: AttemptLike[]) {
++  const submitted = attempts.filter((a) => a.status === "submitted");
++  const terminated = attempts.filter((a) => a.status === "terminated");
++  const inProgress = attempts.filter((a) => a.status === "in_progress");
++
++  // An essay quiz that still waits for the teacher only has a PARTIAL score:
++  // leave it out of average / pass / fail until it is graded.
++  const pendingGrading = submitted.filter((a) => a.grading_status === "pending");
++  const final = submitted.filter((a) => a.grading_status !== "pending");
++
++  const pct = (a: AttemptLike) => (a.total_points > 0 ? (a.score / a.total_points) * 100 : 0);
++  const totalPoints = attempts.reduce((m, a) => Math.max(m, a.total_points ?? 0), 0);
++  const avgPct = final.length > 0 ? final.reduce((s, a) => s + pct(a), 0) / final.length : 0;
++  const avgScore = Math.round(((avgPct / 100) * totalPoints) * 10) / 10;
++  const passed = final.filter((a) => pct(a) >= PASS_PERCENT).length;
++
++  return {
++    total: attempts.length,
++    submitted: submitted.length,
++    terminated: terminated.length,
++    inProgress: inProgress.length,
++    pendingGrading: pendingGrading.length,
++    passed,
++    failed: final.length - passed,
++    passPercent: PASS_PERCENT,
++    avgScore,
++    totalPoints,
++    withViolations: attempts.filter((a) => a.integrity_count > 0).length,
++  };
++}
+diff --git a/messages/en.json b/messages/en.json
+index 6912645..9a37b07 100644
+--- a/messages/en.json
++++ b/messages/en.json
+@@ -181,7 +181,8 @@
+     "invited": "Invited {count} student(s).",
+     "of": "of",
+     "selectAll": "Select all ({count})",
+-    "deselectAll": "Deselect all"
++    "deselectAll": "Deselect all",
++    "invitedSkipped": "Invited {count} student(s). {skipped} already in this room or already invited."
+   },
+   "RoomEdit": {
+     "edit": "Edit",
+@@ -377,7 +378,8 @@
+     "avgScore": "Avg Score",
+     "violations": "Violations",
+     "allAttempts": "All Attempts",
+-    "notOwner": "You are not the owner of this quiz."
++    "notOwner": "You are not the owner of this quiz.",
++    "needsGrading": "Needs grading"
+   },
+   "AttemptsList": {
+     "searchPlaceholder": "Search student name or email...",
+@@ -751,7 +753,14 @@
+     "password": "Password",
+     "signIn": "Sign In",
+     "signingIn": "Signing in...",
+-    "footerNote": "Accounts are created by your admin or teacher."
++    "footerNote": "Accounts are created by your admin or teacher.",
++    "errors": {
++      "invalid": "Wrong email or password.",
++      "banned": "This account is disabled. Please contact your teacher or admin.",
++      "rateLimited": "Too many attempts. Please wait a minute and try again.",
++      "network": "Can't reach the server. Check your internet connection.",
++      "generic": "Couldn't sign in. Please try again."
++    }
+   },
+   "Roles": {
+     "super_admin": "Super Admin",
+diff --git a/messages/tl.json b/messages/tl.json
+index e33523c..116af37 100644
+--- a/messages/tl.json
++++ b/messages/tl.json
+@@ -181,7 +181,8 @@
+     "invited": "Na-imbita ang {count} estudyante.",
+     "of": "ng",
+     "selectAll": "Piliin lahat ({count})",
+-    "deselectAll": "I-deselect lahat"
++    "deselectAll": "I-deselect lahat",
++    "invitedSkipped": "Na-invite ang {count} student. {skipped} ang nasa room na o na-invite na."
+   },
+   "RoomEdit": {
+     "edit": "I-edit",
+@@ -377,7 +378,8 @@
+     "avgScore": "Avg na Score",
+     "violations": "Mga Paglabag",
+     "allAttempts": "Lahat ng Attempts",
+-    "notOwner": "Hindi ka owner ng pagsusulit na ito."
++    "notOwner": "Hindi ka owner ng pagsusulit na ito.",
++    "needsGrading": "Kailangang i-grade"
+   },
+   "AttemptsList": {
+     "searchPlaceholder": "Maghanap ng pangalan o email ng estudyante...",
+@@ -751,7 +753,14 @@
+     "password": "Password",
+     "signIn": "Mag-sign In",
+     "signingIn": "Nag-sign in...",
+-    "footerNote": "Ang mga account ay ginagawa ng admin o teacher mo."
++    "footerNote": "Ang mga account ay ginagawa ng admin o teacher mo.",
++    "errors": {
++      "invalid": "Mali ang email o password.",
++      "banned": "Naka-disable ang account na ito. Makipag-ugnayan sa teacher o admin.",
++      "rateLimited": "Masyadong maraming subok. Maghintay ng isang minuto at subukan ulit.",
++      "network": "Hindi maabot ang server. I-check ang internet mo.",
++      "generic": "Hindi nakapag-sign in. Subukan ulit."
++    }
+   },
+   "Roles": {
+     "super_admin": "Punong Admin",
+diff --git a/src/app/[locale]/(auth)/login/page.tsx b/src/app/[locale]/(auth)/login/page.tsx
+index 4b5f718..b045270 100644
+--- a/src/app/[locale]/(auth)/login/page.tsx
++++ b/src/app/[locale]/(auth)/login/page.tsx
+@@ -2,6 +2,7 @@
+ 
+ import { useState } from "react";
+ import { useTranslations } from "next-intl";
++import { loginErrorKey } from "@/lib/authErrors";
+ import { useRouter } from "@/i18n/navigation";
+ import { GraduationCap, Mail, Lock, AlertCircle } from "lucide-react";
+ import { createClient } from "@/lib/supabase/client";
+@@ -31,7 +32,7 @@ export default function LoginPage() {
+     });
+ 
+     if (error) {
+-      setError(error.message);
++      setError(t(`errors.${loginErrorKey(error)}`));
+       setLoading(false);
+       return;
+     }
+diff --git a/src/app/[locale]/(dashboard)/admin/dashboard/page.tsx b/src/app/[locale]/(dashboard)/admin/dashboard/page.tsx
+index 55646fc..565051d 100644
+--- a/src/app/[locale]/(dashboard)/admin/dashboard/page.tsx
++++ b/src/app/[locale]/(dashboard)/admin/dashboard/page.tsx
+@@ -15,7 +15,7 @@ import {
+   ArrowRight,
+   Activity,
+ } from "lucide-react";
+-import { getCurrentProfile } from "@/lib/auth";
++import { getCachedProfile } from "@/lib/auth";
+ import { getDashboardData } from "./actions";
+ import { Card } from "@/components/ui/Card";
+ import { Badge } from "@/components/ui/Badge";
+@@ -34,7 +34,7 @@ export default async function AdminDashboardPage({
+   const t = await getTranslations("AdminDashboard");
+   const tRoles = await getTranslations("Roles");
+ 
+-  const me = await getCurrentProfile();
++  const me = await getCachedProfile();
+   if (!me) {
+     redirect({ href: "/login", locale });
+     return null;
+diff --git a/src/app/[locale]/(dashboard)/admin/users/page.tsx b/src/app/[locale]/(dashboard)/admin/users/page.tsx
+index 6e9ac44..a9fd66a 100644
+--- a/src/app/[locale]/(dashboard)/admin/users/page.tsx
++++ b/src/app/[locale]/(dashboard)/admin/users/page.tsx
+@@ -3,7 +3,7 @@ export const dynamic = "force-dynamic";
+ import { redirect } from "@/i18n/navigation";
+ import { Users, Shield, GraduationCap } from "lucide-react";
+ import { createClient } from "@/lib/supabase/server";
+-import { getCurrentProfile } from "@/lib/auth";
++import { getCachedProfile } from "@/lib/auth";
+ import { attachSignedAvatarUrls } from "@/lib/avatars";
+ import CreateUserForm from "@/components/CreateUserForm";
+ import BackButton from "@/components/BackButton";
+@@ -21,7 +21,7 @@ export default async function AdminUsersPage({
+   setRequestLocale(locale);
+   const t = await getTranslations("AdminUsers");
+ 
+-  const me = await getCurrentProfile();
++  const me = await getCachedProfile();
+   if (!me) {
+     redirect({ href: "/home", locale });
+     return null;
+diff --git a/src/app/[locale]/(dashboard)/help/[slug]/page.tsx b/src/app/[locale]/(dashboard)/help/[slug]/page.tsx
+index eaf5f61..57b2e62 100644
+--- a/src/app/[locale]/(dashboard)/help/[slug]/page.tsx
++++ b/src/app/[locale]/(dashboard)/help/[slug]/page.tsx
+@@ -3,7 +3,7 @@ export const dynamic = "force-dynamic";
+ import { redirect, Link } from "@/i18n/navigation";
+ import { notFound } from "next/navigation";
+ import { ArrowLeft } from "lucide-react";
+-import { getCurrentProfile } from "@/lib/auth";
++import { getCachedProfile } from "@/lib/auth";
+ import { getArticle, type HelpSection } from "../content";
+ import { Card } from "@/components/ui/Card";
+ import { setRequestLocale, getTranslations } from "next-intl/server";
+@@ -17,7 +17,7 @@ export default async function HelpArticlePage({
+   setRequestLocale(locale);
+   const t = await getTranslations("Help");
+ 
+-  const me = await getCurrentProfile();
++  const me = await getCachedProfile();
+   if (!me) {
+     redirect({ href: "/login", locale });
+     return null;
+diff --git a/src/app/[locale]/(dashboard)/help/page.tsx b/src/app/[locale]/(dashboard)/help/page.tsx
+index 148fbbc..fb35708 100644
+--- a/src/app/[locale]/(dashboard)/help/page.tsx
++++ b/src/app/[locale]/(dashboard)/help/page.tsx
+@@ -11,7 +11,7 @@ import {
+   HelpCircle,
+   type LucideIcon,
+ } from "lucide-react";
+-import { getCurrentProfile } from "@/lib/auth";
++import { getCachedProfile } from "@/lib/auth";
+ import { getArticlesForRole } from "./content";
+ import { Card } from "@/components/ui/Card";
+ import { setRequestLocale, getTranslations } from "next-intl/server";
+@@ -34,7 +34,7 @@ export default async function HelpPage({
+   const t = await getTranslations("Help");
+   const tRoles = await getTranslations("HelpRoles");
+ 
+-  const me = await getCurrentProfile();
++  const me = await getCachedProfile();
+   if (!me) {
+     redirect({ href: "/login", locale });
+     return null;
+diff --git a/src/app/[locale]/(dashboard)/history/page.tsx b/src/app/[locale]/(dashboard)/history/page.tsx
+index 7f1408c..e90ed42 100644
+--- a/src/app/[locale]/(dashboard)/history/page.tsx
++++ b/src/app/[locale]/(dashboard)/history/page.tsx
+@@ -9,7 +9,7 @@ import {
+   XCircle,
+   ArrowLeft,
+ } from "lucide-react";
+-import { getCurrentProfile } from "@/lib/auth";
++import { getCachedProfile } from "@/lib/auth";
+ import { getStudentHistory, getStudentStats } from "./actions";
+ import HistoryList from "./HistoryList";
+ import { setRequestLocale, getTranslations } from "next-intl/server";
+@@ -23,7 +23,7 @@ export default async function HistoryPage({
+   setRequestLocale(locale);
+   const t = await getTranslations("History");
+ 
+-  const me = await getCurrentProfile();
++  const me = await getCachedProfile();
+   if (!me) {
+     redirect({ href: "/login", locale });
+     return null;
+diff --git a/src/app/[locale]/(dashboard)/home/page.tsx b/src/app/[locale]/(dashboard)/home/page.tsx
+index 5c2e54b..5eae843 100644
+--- a/src/app/[locale]/(dashboard)/home/page.tsx
++++ b/src/app/[locale]/(dashboard)/home/page.tsx
+@@ -1,6 +1,6 @@
+ export const dynamic = "force-dynamic";
+ 
+-import { getCurrentProfile } from "@/lib/auth";
++import { getCachedProfile } from "@/lib/auth";
+ import { getStudentInvitations } from "@/lib/rooms";
+ import { createClient } from "@/lib/supabase/server";
+ import { redirect, Link } from "@/i18n/navigation";
+@@ -24,7 +24,7 @@ export default async function HomePage({
+ }) {
+   const { locale } = await params;
+   setRequestLocale(locale);
+-  const me = await getCurrentProfile();
++  const me = await getCachedProfile();
+   if (!me) {
+     redirect({ href: "/login", locale });
+     return null;
+diff --git a/src/app/[locale]/(dashboard)/pending-photos/page.tsx b/src/app/[locale]/(dashboard)/pending-photos/page.tsx
+index 3131c2d..35c74fe 100644
+--- a/src/app/[locale]/(dashboard)/pending-photos/page.tsx
++++ b/src/app/[locale]/(dashboard)/pending-photos/page.tsx
+@@ -3,7 +3,7 @@ export const dynamic = "force-dynamic";
+ import { redirect } from "@/i18n/navigation";
+ import { Camera } from "lucide-react";
+ import { createClient } from "@/lib/supabase/server";
+-import { getCurrentProfile } from "@/lib/auth";
++import { getCachedProfile } from "@/lib/auth";
+ import { EmptyState } from "@/components/ui/EmptyState";
+ import BackButton from "@/components/BackButton"; // ✅ ADD
+ import PendingPhotoCard from "./PendingPhotoCard";
+@@ -24,7 +24,7 @@ export default async function PendingPhotosPage({
+   const { from } = await searchParams;
+   const backHref = from ? decodeURIComponent(from) : "/home";
+ 
+-  const me = await getCurrentProfile();
++  const me = await getCachedProfile();
+   if (!me) {
+     redirect({ href: "/login", locale });
+     return null;
+diff --git a/src/app/[locale]/(dashboard)/profile/PendingPhotosCard.tsx b/src/app/[locale]/(dashboard)/profile/PendingPhotosCard.tsx
+index df5c927..401ea42 100644
+--- a/src/app/[locale]/(dashboard)/profile/PendingPhotosCard.tsx
++++ b/src/app/[locale]/(dashboard)/profile/PendingPhotosCard.tsx
+@@ -32,6 +32,7 @@ export default function PendingPhotosCard() {
+   }
+ 
+   useEffect(() => {
++    // eslint-disable-next-line react-hooks/set-state-in-effect
+     fetchCount();
+ 
+     const handleFocus = () => fetchCount();
+diff --git a/src/app/[locale]/(dashboard)/profile/avatar-actions.test.ts b/src/app/[locale]/(dashboard)/profile/avatar-actions.test.ts
+new file mode 100644
+index 0000000..101f8ca
+--- /dev/null
++++ b/src/app/[locale]/(dashboard)/profile/avatar-actions.test.ts
+@@ -0,0 +1,85 @@
++// @vitest-environment node
++import { describe, it, expect, vi, beforeEach } from "vitest";
++import { fakeSupabase, type Call } from "@/test-utils/fakeSupabase";
++
++const ctx = vi.hoisted(() => ({ client: null as any, profile: null as any }));
++vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
++vi.mock("@/lib/supabase/server", () => ({ createClient: async () => ctx.client }));
++vi.mock("@/lib/auth", () => ({ getCurrentProfile: async () => ctx.profile }));
++import { uploadAvatar } from "./avatar-actions";
++
++const events: string[] = [];
++const storage = {
++  upload: vi.fn(), list: vi.fn(), remove: vi.fn(),
++};
++function setup(o: { uploadError?: string; profileError?: string } = {}) {
++  events.length = 0;
++  storage.upload.mockReset().mockImplementation(async (name: string) => { events.push(`upload:${name}`); return { error: o.uploadError ? { message: o.uploadError } : null }; });
++  storage.list.mockReset().mockImplementation(async () => { events.push("list"); return { data: [{ name: "avatar-old.jpg" }, { name: "avatar-1.png" }] }; });
++  storage.remove.mockReset().mockImplementation(async (paths: string[]) => { events.push(`remove:${paths.join(",")}`); return {}; });
++  const f = fakeSupabase((c: Call) => { if (c.table === "profiles" && c.op === "update") { events.push("profile-update"); return o.profileError ? { error: { message: o.profileError } } : {}; } });
++  ctx.client = { ...f.client, storage: { from: () => storage } };
++  return f.calls;
++}
++const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4, 5, 6, 7, 8]);
++const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
++const form = (bytes: Uint8Array, name = "me.jpg", type = "image/jpeg") => { const fd = new FormData(); fd.set("file", new File([bytes as unknown as BlobPart], name, { type })); return fd; };
++
++beforeEach(() => { ctx.profile = { id: "u1", role: "student" }; });
++
++describe("uploadAvatar", () => {
++  it("rejects a non-image disguised as image/jpeg (.jpg)", async () => {
++    setup();
++    const r = await uploadAvatar(form(new TextEncoder().encode("<html><script>alert(1)</script></html>")));
++    expect(r.error).toMatch(/JPEG, PNG/);
++    expect(storage.upload).not.toHaveBeenCalled();
++  });
++  it("rejects files over 2 MB", async () => {
++    setup();
++    expect((await uploadAvatar(form(new Uint8Array(2 * 1024 * 1024 + 1).fill(0xff)))).error).toMatch(/2 MB/);
++  });
++  it("takes extension and content-type from the bytes, not from the filename", async () => {
++    setup();
++    await uploadAvatar(form(png, "evil.exe", "application/x-msdownload"));
++    const [name, , opts] = storage.upload.mock.calls[0];
++    expect(name).toMatch(/^u1\/avatar-\d+\.png$/);
++    expect(opts.contentType).toBe("image/png");
++    expect(opts.upsert).toBe(false);
++  });
++  it("uploads FIRST, updates the profile, and only then removes old files (never the new one)", async () => {
++    setup();
++    const r = await uploadAvatar(form(jpeg));
++    expect(r.ok).toBe(true);
++    expect(events[0]).toMatch(/^upload:u1\/avatar-\d+\.jpg$/);
++    expect(events[1]).toBe("profile-update");
++    expect(events[2]).toBe("list");
++    const newName = events[0].replace("upload:", "");
++    expect(events[3]).toBe("remove:u1/avatar-old.jpg,u1/avatar-1.png");
++    expect(events[3]).not.toContain(newName);
++  });
++  it("if the profile update fails, only the NEW file is removed; the old photo survives", async () => {
++    setup({ profileError: "rls" });
++    const r = await uploadAvatar(form(jpeg));
++    expect(r.error).toBe("rls");
++    expect(storage.list).not.toHaveBeenCalled();
++    expect(storage.remove).toHaveBeenCalledTimes(1);
++    expect(storage.remove.mock.calls[0][0]).toEqual([events[0].replace("upload:", "")]);
++  });
++  it("if the upload fails, nothing else is touched", async () => {
++    const calls = setup({ uploadError: "storage down" });
++    expect((await uploadAvatar(form(jpeg))).error).toBe("storage down");
++    expect(calls).toHaveLength(0);
++    expect(storage.remove).not.toHaveBeenCalled();
++  });
++  it("students need approval, teachers do not (and the result says so)", async () => {
++    let calls = setup();
++    let r: any = await uploadAvatar(form(jpeg));
++    expect(r.pending).toBe(true);
++    expect(calls.find((c) => c.op === "update")!.payload.avatar_pending).toBe(true);
++    ctx.profile = { id: "t1", role: "teacher" };
++    calls = setup();
++    r = await uploadAvatar(form(jpeg));
++    expect(r.pending).toBe(false);
++    expect(calls.find((c) => c.op === "update")!.payload.avatar_pending).toBe(false);
++  });
++});
+diff --git a/src/app/[locale]/(dashboard)/profile/avatar-actions.ts b/src/app/[locale]/(dashboard)/profile/avatar-actions.ts
+index 4432aec..988f0a1 100644
+--- a/src/app/[locale]/(dashboard)/profile/avatar-actions.ts
++++ b/src/app/[locale]/(dashboard)/profile/avatar-actions.ts
+@@ -3,12 +3,12 @@
+ import { revalidatePath } from "next/cache";
+ import { createClient } from "@/lib/supabase/server";
+ import { getCurrentProfile } from "@/lib/auth";
++import { detectImageKind } from "@/lib/avatarFile";
+ 
+ const MAX_FILE_SIZE = 2 * 1024 * 1024; // 2 MB
+-const ALLOWED_TYPES = ["image/jpeg", "image/png", "image/webp"];
+ 
+ // =====================================================
+-// STUDENT/TEACHER: Upload avatar (goes to pending)
++// STUDENT/TEACHER: Upload avatar (students go to pending)
+ // =====================================================
+ export async function uploadAvatar(formData: FormData) {
+   const me = await getCurrentProfile();
+@@ -17,62 +17,65 @@ export async function uploadAvatar(formData: FormData) {
+   const file = formData.get("file") as File | null;
+   if (!file) return { error: "Walang file na ni-upload" };
+ 
+-  // Validate
+   if (file.size > MAX_FILE_SIZE) {
+     return { error: "Sobra ang laki ng file. Max 2 MB lang." };
+   }
+ 
+-  if (!ALLOWED_TYPES.includes(file.type)) {
++  // Trust the file's CONTENT, not the name/type the browser reports.
++  const head = new Uint8Array(await file.slice(0, 16).arrayBuffer());
++  const kind = detectImageKind(head);
++  if (!kind) {
+     return { error: "Hindi supported ang file type. JPEG, PNG, o WebP lang." };
+   }
+ 
+   const supabase = await createClient();
++  const fileName = `${me.id}/avatar-${Date.now()}.${kind.ext}`;
+ 
+-  // Determine file extension
+-  const ext = file.name.split(".").pop()?.toLowerCase() || "jpg";
+-  const fileName = `${me.id}/avatar-${Date.now()}.${ext}`;
+-
+-  // Delete old files in user's folder first
+-  const { data: oldFiles } = await supabase.storage.from("avatars").list(me.id);
+-
+-  if (oldFiles && oldFiles.length > 0) {
+-    await supabase.storage
+-      .from("avatars")
+-      .remove(oldFiles.map((f) => `${me.id}/${f.name}`));
+-  }
+-
+-  // Upload new file
++  // 1) Upload the NEW file first. The old photo is untouched until the
++  //    new one is safely stored and the profile points to it.
+   const { error: uploadError } = await supabase.storage
+     .from("avatars")
+     .upload(fileName, file, {
++      contentType: kind.mime,
+       cacheControl: "3600",
+-      upsert: true,
++      upsert: false,
+     });
+-
+   if (uploadError) return { error: uploadError.message };
+ 
+-  // Determine if auto-approve (teachers and admins don't need approval)
++  // Teachers and admins don't need approval
+   const needsApproval = me.role === "student";
+ 
+-  // Update profile
++  // 2) Point the profile at the new file
+   const { error: updateError } = await supabase
+     .from("profiles")
+     .update({
+       avatar_url: fileName,
+-      avatar_pending: needsApproval, // ← Only students need approval
++      avatar_pending: needsApproval,
+       avatar_rejected_reason: null,
+       avatar_uploaded_at: new Date().toISOString(),
+     })
+     .eq("id", me.id);
+ 
+   if (updateError) {
+-    // Clean up uploaded file
++    // Roll back only the new file; the previous avatar is still intact.
+     await supabase.storage.from("avatars").remove([fileName]);
+     return { error: updateError.message };
+   }
+ 
++  // 3) Only now remove the previous files (best effort)
++  try {
++    const { data: oldFiles } = await supabase.storage.from("avatars").list(me.id);
++    const stale = (oldFiles ?? [])
++      .map((f) => `${me.id}/${f.name}`)
++      .filter((path) => path !== fileName);
++    if (stale.length > 0) await supabase.storage.from("avatars").remove(stale);
++  } catch {
++    /* a leftover old file is harmless */
++  }
++
+   revalidatePath("/profile");
+-  return { ok: true, pending: true };
++  revalidatePath("/pending-photos");
++  return { ok: true, pending: needsApproval };
+ }
+ 
+ // =====================================================
+@@ -112,7 +115,7 @@ export async function approveAvatar(studentId: string) {
+ 
+   revalidatePath("/profile");
+   revalidatePath("/students");
+-  revalidatePath("/admin/pending-photos");
++  revalidatePath("/pending-photos");
+   return { ok: true };
+ }
+ 
+@@ -160,7 +163,7 @@ export async function rejectAvatar(studentId: string, reason: string) {
+ 
+   revalidatePath("/profile");
+   revalidatePath("/students");
+-  revalidatePath("/admin/pending-photos");
++  revalidatePath("/pending-photos");
+   return { ok: true };
+ }
+ 
+diff --git a/src/app/[locale]/(dashboard)/profile/page.tsx b/src/app/[locale]/(dashboard)/profile/page.tsx
+index c2dc2d3..bbd3e77 100644
+--- a/src/app/[locale]/(dashboard)/profile/page.tsx
++++ b/src/app/[locale]/(dashboard)/profile/page.tsx
+@@ -1,6 +1,6 @@
+ export const dynamic = "force-dynamic";
+ 
+-import { getCurrentProfile } from "@/lib/auth";
++import { getCachedProfile } from "@/lib/auth";
+ import { redirect, Link } from "@/i18n/navigation";
+ import {
+   User,
+@@ -46,7 +46,7 @@ export default async function ProfilePage({
+   const t = await getTranslations("Profile");
+   const tRoles = await getTranslations("Roles");
+ 
+-  const me = await getCurrentProfile();
++  const me = await getCachedProfile();
+   if (!me) {
+     redirect({ href: "/login", locale });
+     return null;
+diff --git a/src/app/[locale]/(dashboard)/quiz/[quizId]/attempts/[attemptId]/grade/page.tsx b/src/app/[locale]/(dashboard)/quiz/[quizId]/attempts/[attemptId]/grade/page.tsx
+index a430298..fafd6ac 100644
+--- a/src/app/[locale]/(dashboard)/quiz/[quizId]/attempts/[attemptId]/grade/page.tsx
++++ b/src/app/[locale]/(dashboard)/quiz/[quizId]/attempts/[attemptId]/grade/page.tsx
+@@ -4,7 +4,7 @@ import { redirect, Link } from "@/i18n/navigation";
+ import { notFound } from "next/navigation";
+ import { ArrowLeft } from "lucide-react";
+ import { createClient } from "@/lib/supabase/server";
+-import { getCurrentProfile } from "@/lib/auth";
++import { getCachedProfile } from "@/lib/auth";
+ import { Card } from "@/components/ui/Card";
+ import { Badge } from "@/components/ui/Badge";
+ import GradeForm from "./GradeForm";
+@@ -19,7 +19,7 @@ export default async function GradeAttemptPage({
+   setRequestLocale(locale);
+   const t = await getTranslations("GradePage");
+ 
+-  const me = await getCurrentProfile();
++  const me = await getCachedProfile();
+   if (!me) {
+     redirect({ href: "/home", locale });
+     return null;
+diff --git a/src/app/[locale]/(dashboard)/quiz/[quizId]/attempts/page.tsx b/src/app/[locale]/(dashboard)/quiz/[quizId]/attempts/page.tsx
+index 5a9aa56..ce90148 100644
+--- a/src/app/[locale]/(dashboard)/quiz/[quizId]/attempts/page.tsx
++++ b/src/app/[locale]/(dashboard)/quiz/[quizId]/attempts/page.tsx
+@@ -14,7 +14,7 @@ import {
+   Hourglass,
+ } from "lucide-react";
+ import { createClient } from "@/lib/supabase/server";
+-import { getCurrentProfile } from "@/lib/auth";
++import { getCachedProfile } from "@/lib/auth";
+ import { getQuizAttempts, getQuizSummary } from "@/lib/quiz/attempts";
+ import { Card } from "@/components/ui/Card";
+ import { Badge } from "@/components/ui/Badge";
+@@ -30,7 +30,7 @@ export default async function QuizAttemptsPage({
+   setRequestLocale(locale);
+   const t = await getTranslations("Attempts");
+ 
+-  const me = await getCurrentProfile();
++  const me = await getCachedProfile();
+   if (!me) {
+     redirect({ href: "/home", locale });
+     return null;
+@@ -112,6 +112,12 @@ export default async function QuizAttemptsPage({
+             value={summary.terminated}
+             tone="red"
+           />
++          <StatCard
++            icon={<AlertTriangle className="w-4 h-4" />}
++            label={t("needsGrading")}
++            value={summary.pendingGrading}
++            tone={summary.pendingGrading > 0 ? "amber" : "gray"}
++          />
+           <StatCard
+             icon={<Target className="w-4 h-4" />}
+             label={t("avgScore")}
+diff --git a/src/app/[locale]/(dashboard)/quiz/[quizId]/page.tsx b/src/app/[locale]/(dashboard)/quiz/[quizId]/page.tsx
+index 98a982a..bfd0f43 100644
+--- a/src/app/[locale]/(dashboard)/quiz/[quizId]/page.tsx
++++ b/src/app/[locale]/(dashboard)/quiz/[quizId]/page.tsx
+@@ -3,7 +3,7 @@ export const dynamic = "force-dynamic";
+ import { redirect, Link } from "@/i18n/navigation";
+ import { Clock, Lock, AlertTriangle, ArrowLeft } from "lucide-react";
+ import { createClient } from "@/lib/supabase/server";
+-import { getCurrentProfile } from "@/lib/auth";
++import { getCachedProfile } from "@/lib/auth";
+ import { Card } from "@/components/ui/Card";
+ import { Button } from "@/components/ui/Button";
+ import QuizEditor from "./QuizEditor";
+@@ -19,7 +19,7 @@ export default async function QuizPage({
+   setRequestLocale(locale);
+   const t = await getTranslations("QuizPage");
+ 
+-  const me = await getCurrentProfile();
++  const me = await getCachedProfile();
+   if (!me) {
+     redirect({ href: "/login", locale });
+     return null;
+diff --git a/src/app/[locale]/(dashboard)/quiz/[quizId]/result/page.tsx b/src/app/[locale]/(dashboard)/quiz/[quizId]/result/page.tsx
+index f46d220..dc4c807 100644
+--- a/src/app/[locale]/(dashboard)/quiz/[quizId]/result/page.tsx
++++ b/src/app/[locale]/(dashboard)/quiz/[quizId]/result/page.tsx
+@@ -12,7 +12,7 @@ import {
+   AlertTriangle,
+ } from "lucide-react";
+ import { createClient } from "@/lib/supabase/server";
+-import { getCurrentProfile } from "@/lib/auth";
++import { getCachedProfile } from "@/lib/auth";
+ import { Card } from "@/components/ui/Card";
+ import { Badge } from "@/components/ui/Badge";
+ import { Button } from "@/components/ui/Button";
+@@ -28,7 +28,7 @@ export default async function ResultPage({
+   setRequestLocale(locale);
+   const t = await getTranslations("Result");
+ 
+-  const me = await getCurrentProfile();
++  const me = await getCachedProfile();
+   if (!me) {
+     redirect({ href: "/login", locale });
+     return null;
+diff --git a/src/app/[locale]/(dashboard)/quiz/page.tsx b/src/app/[locale]/(dashboard)/quiz/page.tsx
+index 07db67c..7956810 100644
+--- a/src/app/[locale]/(dashboard)/quiz/page.tsx
++++ b/src/app/[locale]/(dashboard)/quiz/page.tsx
+@@ -10,7 +10,7 @@ import {
+   Hourglass,
+ } from "lucide-react";
+ import { createClient } from "@/lib/supabase/server";
+-import { getCurrentProfile } from "@/lib/auth";
++import { getCachedProfile } from "@/lib/auth";
+ import { Badge } from "@/components/ui/Badge";
+ import { EmptyState } from "@/components/ui/EmptyState";
+ import QuizStatusBadge from "@/components/QuizStatusBadge";
+@@ -25,7 +25,7 @@ export default async function QuizListPage({
+   setRequestLocale(locale);
+   const t = await getTranslations("QuizList");
+ 
+-  const me = await getCurrentProfile();
++  const me = await getCachedProfile();
+   if (!me) {
+     redirect({ href: "/login", locale });
+     return null;
+diff --git a/src/app/[locale]/(dashboard)/rooms/[roomId]/InviteStudentsPanel.tsx b/src/app/[locale]/(dashboard)/rooms/[roomId]/InviteStudentsPanel.tsx
+index 7d2b9ef..d6fe442 100644
+--- a/src/app/[locale]/(dashboard)/rooms/[roomId]/InviteStudentsPanel.tsx
++++ b/src/app/[locale]/(dashboard)/rooms/[roomId]/InviteStudentsPanel.tsx
+@@ -119,7 +119,11 @@ export default function InviteStudentsPanel({
+         setError(res.error);
+         return;
+       }
+-      setMessage(t("invited", { count: res.invited ?? 0 }));
++      setMessage(
++        (res.skipped ?? 0) > 0
++          ? t("invitedSkipped", { count: res.invited ?? 0, skipped: res.skipped ?? 0 })
++          : t("invited", { count: res.invited ?? 0 }),
++      );
+       setSelected([]);
+       router.refresh();
+     });
+diff --git a/src/app/[locale]/(dashboard)/rooms/[roomId]/page.tsx b/src/app/[locale]/(dashboard)/rooms/[roomId]/page.tsx
+index 1300099..fdb0b5f 100644
+--- a/src/app/[locale]/(dashboard)/rooms/[roomId]/page.tsx
++++ b/src/app/[locale]/(dashboard)/rooms/[roomId]/page.tsx
+@@ -11,7 +11,7 @@ import {
+   UserPlus,
+ } from "lucide-react";
+ import { createClient } from "@/lib/supabase/server";
+-import { getCurrentProfile } from "@/lib/auth";
++import { getCachedProfile } from "@/lib/auth";
+ import { attachSignedAvatarUrls } from "@/lib/avatars";
+ import { Card } from "@/components/ui/Card";
+ import { Badge } from "@/components/ui/Badge";
+@@ -35,7 +35,7 @@ export default async function RoomDetailPage({
+   setRequestLocale(locale);
+   const t = await getTranslations("RoomDetail");
+ 
+-  const me = await getCurrentProfile();
++  const me = await getCachedProfile();
+   if (!me) {
+     redirect({ href: "/login", locale });
+     return null;
+diff --git a/src/app/[locale]/(dashboard)/rooms/[roomId]/quizzes/new/page.tsx b/src/app/[locale]/(dashboard)/rooms/[roomId]/quizzes/new/page.tsx
+index 79f8f39..d7e9fcb 100644
+--- a/src/app/[locale]/(dashboard)/rooms/[roomId]/quizzes/new/page.tsx
++++ b/src/app/[locale]/(dashboard)/rooms/[roomId]/quizzes/new/page.tsx
+@@ -2,7 +2,7 @@ export const dynamic = "force-dynamic";
+ 
+ import { redirect, Link } from "@/i18n/navigation";
+ import { ArrowLeft } from "lucide-react";
+-import { getCurrentProfile } from "@/lib/auth";
++import { getCachedProfile } from "@/lib/auth";
+ import CreateQuizForm from "./CreateQuizForm";
+ import { setRequestLocale, getTranslations } from "next-intl/server";
+ 
+@@ -15,7 +15,7 @@ export default async function NewQuizPage({
+   setRequestLocale(locale);
+   const t = await getTranslations("QuizCreate");
+ 
+-  const me = await getCurrentProfile();
++  const me = await getCachedProfile();
+   if (!me || me.role !== "teacher") {
+     redirect({ href: "/rooms", locale });
+   }
+diff --git a/src/app/[locale]/(dashboard)/rooms/actions.ts b/src/app/[locale]/(dashboard)/rooms/actions.ts
+index 1eafefa..a02a8a6 100644
+--- a/src/app/[locale]/(dashboard)/rooms/actions.ts
++++ b/src/app/[locale]/(dashboard)/rooms/actions.ts
+@@ -75,20 +75,50 @@ export async function inviteStudents(roomId: string, studentIds: string[]) {
+     return { error: "Walang valid students sa selection" };
+   }
+ 
+-  // Upsert: kung may existing invitation, skip
+-  const rows = students.map((s) => ({
+-    room_id: roomId,
+-    student_id: s.id,
+-    status: "pending" as const,
+-  }));
+-
+-  const { error } = await supabase.from("room_members").upsert(rows, {
+-    onConflict: "room_id,student_id",
+-    ignoreDuplicates: true,
+-  });
++  // Who is already in this room, and in what state?
++  const { data: existing, error: existingErr } = await supabase
++    .from("room_members")
++    .select("student_id, status")
++    .eq("room_id", roomId)
++    .in(
++      "student_id",
++      students.map((s) => s.id),
++    );
++  if (existingErr) return { error: existingErr.message };
++
++  const statusById = new Map<string, string>(
++    (existing ?? []).map((e) => [e.student_id as string, e.status as string]),
++  );
++  const toInvite = students.filter((s) => !statusById.has(s.id));
++  // A student who declined can be invited again; pending/accepted are left alone.
++  const toReinvite = students.filter((s) => statusById.get(s.id) === "declined");
++
++  if (toInvite.length > 0) {
++    const { error } = await supabase.from("room_members").insert(
++      toInvite.map((s) => ({
++        room_id: roomId,
++        student_id: s.id,
++        status: "pending" as const,
++      })),
++    );
++    if (error) return { error: error.message };
++  }
+ 
+-  if (error) return { error: error.message };
++  if (toReinvite.length > 0) {
++    const { error } = await supabase
++      .from("room_members")
++      .update({ status: "pending", joined_at: null })
++      .eq("room_id", roomId)
++      .in(
++        "student_id",
++        toReinvite.map((s) => s.id),
++      );
++    if (error) return { error: error.message };
++  }
++
++  const invited = toInvite.length + toReinvite.length;
++  const skipped = students.length - invited;
+ 
+   revalidatePath(`/rooms/${roomId}`);
+-  return { ok: true, invited: students.length };
++  return { ok: true, invited, reinvited: toReinvite.length, skipped };
+ }
+diff --git a/src/app/[locale]/(dashboard)/rooms/invite.test.ts b/src/app/[locale]/(dashboard)/rooms/invite.test.ts
+new file mode 100644
+index 0000000..c391e8a
+--- /dev/null
++++ b/src/app/[locale]/(dashboard)/rooms/invite.test.ts
+@@ -0,0 +1,54 @@
++import { describe, it, expect, vi, beforeEach } from "vitest";
++import { fakeSupabase, type Call } from "@/test-utils/fakeSupabase";
++
++const ctx = vi.hoisted(() => ({ client: null as any, profile: null as any }));
++vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
++vi.mock("@/lib/supabase/server", () => ({ createClient: async () => ctx.client }));
++vi.mock("@/lib/auth", () => ({ getCurrentProfile: async () => ctx.profile }));
++import { inviteStudents } from "./actions";
++
++const stu = (id: string) => ({ id, role: "student", full_name: id, email: `${id}@x` });
++function setup(members: { student_id: string; status: string }[], room: any = { id: "r1" }) {
++  const f = fakeSupabase((c: Call) => {
++    if (c.table === "rooms") return { data: room };
++    if (c.table === "profiles") return { data: ["s1", "s2", "s3", "s4"].map(stu).filter((s) => (c.filters.find((x) => x[0] === "in")?.[2] as string[]).includes(s.id)) };
++    if (c.table === "room_members" && c.op === "select") return { data: members };
++  });
++  ctx.client = f.client;
++  return f.calls;
++}
++beforeEach(() => { ctx.profile = { id: "t1", role: "teacher" }; });
++
++describe("inviteStudents", () => {
++  it("invites new students with a plain insert", async () => {
++    const calls = setup([]);
++    const r: any = await inviteStudents("r1", ["s1", "s2"]);
++    expect(r).toMatchObject({ ok: true, invited: 2, reinvited: 0, skipped: 0 });
++    const ins = calls.find((c) => c.op === "insert")!;
++    expect(ins.payload.map((p: any) => p.student_id)).toEqual(["s1", "s2"]);
++    expect(ins.payload.every((p: any) => p.status === "pending")).toBe(true);
++  });
++  it("a student who DECLINED can be invited again (back to pending)", async () => {
++    const calls = setup([{ student_id: "s1", status: "declined" }]);
++    const r: any = await inviteStudents("r1", ["s1"]);
++    expect(r).toMatchObject({ invited: 1, reinvited: 1, skipped: 0 });
++    const upd = calls.find((c) => c.op === "update")!;
++    expect(upd.payload).toEqual({ status: "pending", joined_at: null });
++    expect(upd.filters).toContainEqual(["in", "student_id", ["s1"]]);
++    expect(calls.some((c) => c.op === "insert")).toBe(false);
++  });
++  it("accurate count: already pending / accepted students are skipped, not counted", async () => {
++    const calls = setup([{ student_id: "s1", status: "accepted" }, { student_id: "s2", status: "pending" }, { student_id: "s3", status: "declined" }]);
++    const r: any = await inviteStudents("r1", ["s1", "s2", "s3", "s4"]);
++    expect(r).toMatchObject({ invited: 2, reinvited: 1, skipped: 2 }); // s4 new + s3 re-invited
++    expect(calls.find((c) => c.op === "insert")!.payload.map((p: any) => p.student_id)).toEqual(["s4"]);
++    // accepted / pending rows are never overwritten
++    expect(calls.find((c) => c.op === "update")!.filters).toContainEqual(["in", "student_id", ["s3"]]);
++  });
++  it("only the room's own teacher can invite", async () => {
++    setup([], null);
++    expect((await inviteStudents("r1", ["s1"])).error).toBe("Room not found");
++    ctx.profile = { id: "s9", role: "student" };
++    expect((await inviteStudents("r1", ["s1"])).error).toBe("Forbidden");
++  });
++});
+diff --git a/src/app/[locale]/(dashboard)/rooms/new/page.tsx b/src/app/[locale]/(dashboard)/rooms/new/page.tsx
+index 1189a39..03a56e4 100644
+--- a/src/app/[locale]/(dashboard)/rooms/new/page.tsx
++++ b/src/app/[locale]/(dashboard)/rooms/new/page.tsx
+@@ -2,7 +2,7 @@ export const dynamic = "force-dynamic";
+ 
+ import { redirect, Link } from "@/i18n/navigation";
+ import { ArrowLeft } from "lucide-react";
+-import { getCurrentProfile } from "@/lib/auth";
++import { getCachedProfile } from "@/lib/auth";
+ import CreateRoomForm from "./CreateRoomForm";
+ import { getLocale, setRequestLocale, getTranslations } from "next-intl/server";
+ 
+@@ -13,7 +13,7 @@ export default async function NewRoomPage({
+ }) {
+   const { locale } = await params;
+   setRequestLocale(locale);
+-  const me = await getCurrentProfile();
++  const me = await getCachedProfile();
+   if (!me || me.role !== "teacher") redirect({ href: "/rooms", locale });
+ 
+   const t = await getTranslations("Rooms");
+diff --git a/src/app/[locale]/(dashboard)/rooms/page.tsx b/src/app/[locale]/(dashboard)/rooms/page.tsx
+index 5cfc6c8..884e3e0 100644
+--- a/src/app/[locale]/(dashboard)/rooms/page.tsx
++++ b/src/app/[locale]/(dashboard)/rooms/page.tsx
+@@ -2,7 +2,7 @@ export const dynamic = "force-dynamic";
+ 
+ import { redirect, Link } from "@/i18n/navigation";
+ import { DoorOpen, Plus, Users, Clock, BookOpen, Inbox } from "lucide-react";
+-import { getCurrentProfile } from "@/lib/auth";
++import { getCachedProfile } from "@/lib/auth";
+ import { getTeacherRooms, getStudentRooms } from "@/lib/rooms";
+ import { Button } from "@/components/ui/Button";
+ import { EmptyState } from "@/components/ui/EmptyState";
+@@ -17,7 +17,7 @@ export default async function RoomsPage({
+   const { locale } = await params; // ✅ ITO ANG FIX
+   setRequestLocale(locale);
+ 
+-  const me = await getCurrentProfile();
++  const me = await getCachedProfile();
+   if (!me) {
+     redirect({ href: "/login", locale });
+     return null;
+diff --git a/src/app/[locale]/(dashboard)/students/DeleteStudentModal.tsx b/src/app/[locale]/(dashboard)/students/DeleteStudentModal.tsx
+index 78abe25..1cbb608 100644
+--- a/src/app/[locale]/(dashboard)/students/DeleteStudentModal.tsx
++++ b/src/app/[locale]/(dashboard)/students/DeleteStudentModal.tsx
+@@ -32,14 +32,15 @@ export default function DeleteStudentModal({
+   const [error, setError] = useState<string | null>(null);
+   const [success, setSuccess] = useState(false);
+ 
+-  const deleteDate = new Date(
+-    Date.now() + RETENTION_DAYS * 24 * 60 * 60 * 1000,
+-  );
+-  const deleteDateStr = deleteDate.toLocaleDateString();
++  // Computed when the dialog opens (Date.now() must not run during render)
++  const [deleteDateStr, setDeleteDateStr] = useState("");
+ 
+   function handleOpen() {
+     setError(null);
+     setSuccess(false);
++    setDeleteDateStr(
++      new Date(Date.now() + RETENTION_DAYS * 24 * 60 * 60 * 1000).toLocaleDateString(),
++    );
+     setOpen(true);
+   }
+ 
+diff --git a/src/app/[locale]/(dashboard)/students/bulk-actions.ts b/src/app/[locale]/(dashboard)/students/bulk-actions.ts
+index 1a32784..b2e138e 100644
+--- a/src/app/[locale]/(dashboard)/students/bulk-actions.ts
++++ b/src/app/[locale]/(dashboard)/students/bulk-actions.ts
+@@ -4,16 +4,7 @@ import { revalidatePath } from "next/cache";
+ import { createClient } from "@/lib/supabase/server";
+ import { createAdminClient } from "@/lib/supabase/admin";
+ import { getCurrentProfile } from "@/lib/auth";
+-
+-// Generate secure password
+-function generatePassword() {
+-  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
+-  let pw = "";
+-  for (let i = 0; i < 8; i++) {
+-    pw += chars[Math.floor(Math.random() * chars.length)];
+-  }
+-  return pw;
+-}
++import { generatePassword } from "@/lib/password";
+ 
+ // Validate email format
+ function isValidEmail(email: string) {
+diff --git a/src/app/[locale]/(dashboard)/students/page.tsx b/src/app/[locale]/(dashboard)/students/page.tsx
+index 867e5b0..6281e13 100644
+--- a/src/app/[locale]/(dashboard)/students/page.tsx
++++ b/src/app/[locale]/(dashboard)/students/page.tsx
+@@ -2,7 +2,7 @@ export const dynamic = "force-dynamic";
+ 
+ import { redirect } from "@/i18n/navigation";
+ import { createClient } from "@/lib/supabase/server";
+-import { getCurrentProfile } from "@/lib/auth";
++import { getCachedProfile } from "@/lib/auth";
+ import { attachSignedAvatarUrls } from "@/lib/avatars";
+ import CreateUserForm from "@/components/CreateUserForm";
+ import BulkImportModal from "./BulkImportModal";
+@@ -18,7 +18,7 @@ export default async function TeacherStudentsPage({
+   setRequestLocale(locale);
+   const t = await getTranslations("Students");
+ 
+-  const me = await getCurrentProfile();
++  const me = await getCachedProfile();
+ 
+   if (!me) return redirect({ href: "/login", locale });
+   if (me.role !== "teacher") return redirect({ href: "/home", locale });
+diff --git a/src/app/[locale]/page.tsx b/src/app/[locale]/page.tsx
+index f9aa29b..c80ab7f 100644
+--- a/src/app/[locale]/page.tsx
++++ b/src/app/[locale]/page.tsx
+@@ -1,5 +1,5 @@
+ import { redirect } from "@/i18n/navigation";
+-import { getCurrentProfile } from "@/lib/auth";
++import { getCachedProfile } from "@/lib/auth";
+ import { setRequestLocale } from "next-intl/server";
+ 
+ export default async function RootPage({
+@@ -9,6 +9,6 @@ export default async function RootPage({
+ }) {
+   const { locale } = await params;
+   setRequestLocale(locale);
+-  const me = await getCurrentProfile();
++  const me = await getCachedProfile();
+   redirect({ href: me ? "/home" : "/login", locale });
+ }

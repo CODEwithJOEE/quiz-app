@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { useTranslations } from "next-intl";
+import { loginErrorKey } from "@/lib/authErrors";
 import { useRouter } from "@/i18n/navigation";
 import { GraduationCap, Mail, Lock, AlertCircle } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
@@ -31,7 +32,7 @@ export default function LoginPage() {
     });
 
     if (error) {
-      setError(error.message);
+      setError(t(`errors.${loginErrorKey(error)}`));
       setLoading(false);
       return;
     }

@@ -91,11 +91,13 @@ export default function UserRow({
                 studentName={user.full_name}
                 studentEmail={user.email}
               />
-              <DeleteStudentModal
-                studentId={user.id}
-                studentName={user.full_name}
-                studentEmail={user.email}
-              />
+              {user.role === "student" && (
+                <DeleteStudentModal
+                  studentId={user.id}
+                  studentName={user.full_name}
+                  studentEmail={user.email}
+                />
+              )}
             </div>
           )}
         </div>

@@ -1,0 +1,579 @@
+diff --git a/lib/grade.test.ts b/lib/grade.test.ts
+new file mode 100644
+index 0000000..2b12ef6
+--- /dev/null
++++ b/lib/grade.test.ts
+@@ -0,0 +1,27 @@
++import { describe, it, expect } from "vitest";
++import { gradeKey, inferGradeFromName, sameGrade, compareGradeKeys } from "./grade";
++
++describe("gradeKey / sameGrade", () => {
++  it.each([["Grade 10", "10"], ["grade10", "10"], [" G10 ", "10"], ["10", "10"], ["Grade 07", "7"], ["Kinder", "kinder"], ["", ""], [null, ""]])("%s -> %s", (i, o) => expect(gradeKey(i as string)).toBe(o));
++  it("treats different spellings as the same grade, and never matches empty", () => {
++    expect(sameGrade("Grade 10", "grade 10")).toBe(true);
++    expect(sameGrade("Grade 10", "10")).toBe(true);
++    expect(sameGrade("Grade 10", "Grade 9")).toBe(false);
++    expect(sameGrade("", "")).toBe(false);
++    expect(sameGrade(null, "Grade 10")).toBe(false);
++  });
++});
++describe("inferGradeFromName", () => {
++  it.each([
++    ["Grade 10 - Archimedes", "10"], ["GRADE 8 Science", "8"], ["Math (Grade-9)", "9"], ["10th grade Biology", "10"],
++    ["Gr. 7 Hydrogen", "7"], ["G12 STEM", "12"],
++  ])("%s -> %s", (n, g) => expect(inferGradeFromName(n)).toBe(g));
++  it("returns null when the name has no clear grade (no false positives)", () => {
++    for (const n of ["Science Club", "Room 101", "Physics 2026", "Grade 13", "Section 5", "", null]) expect(inferGradeFromName(n as string)).toBeNull();
++  });
++});
++describe("compareGradeKeys", () => {
++  it("sorts numerically, numbers before words", () => {
++    expect(["10", "7", "kinder", "9"].sort(compareGradeKeys)).toEqual(["7", "9", "10", "kinder"]);
++  });
++});
+diff --git a/lib/grade.ts b/lib/grade.ts
+new file mode 100644
+index 0000000..a81f967
+--- /dev/null
++++ b/lib/grade.ts
+@@ -0,0 +1,37 @@
++// Grade-level helpers. Students store grade as free text ("Grade 10", "grade 10", "10"),
++// rooms only have a name ("Grade 10 - Archimedes"), so compare by a normalized key.
++
++/** "Grade 10" / "grade10" / "G10" / "10" -> "10";  "Kinder" -> "kinder";  empty -> "" */
++export function gradeKey(value?: string | null): string {
++  const v = (value ?? "").trim().toLowerCase();
++  if (!v) return "";
++  const digits = v.match(/\d{1,2}/);
++  return digits ? String(Number(digits[0])) : v.replace(/[^a-z0-9]/g, "");
++}
++
++/** Best-effort grade from a room name: "Grade 10 - Archimedes" -> "10". null if unclear. */
++export function inferGradeFromName(name?: string | null): string | null {
++  const n = (name ?? "").toLowerCase();
++  const m =
++    n.match(/\bgrade\s*[-.:]?\s*(\d{1,2})\b/) ??
++    n.match(/\b(\d{1,2})(?:st|nd|rd|th)?\s*grade\b/) ??
++    n.match(/\bgr\.?\s*(\d{1,2})\b/) ??
++    n.match(/\bg(\d{1,2})\b/);
++  if (!m) return null;
++  const num = Number(m[1]);
++  return num >= 1 && num <= 12 ? String(num) : null;
++}
++
++export function sameGrade(a?: string | null, b?: string | null): boolean {
++  const ka = gradeKey(a);
++  return ka !== "" && ka === gradeKey(b);
++}
++
++/** Sort grade keys numerically first ("7" < "10"), then alphabetically. */
++export function compareGradeKeys(a: string, b: string): number {
++  const na = /^\d+$/.test(a), nb = /^\d+$/.test(b);
++  if (na && nb) return Number(a) - Number(b);
++  if (na) return -1;
++  if (nb) return 1;
++  return a.localeCompare(b);
++}
+diff --git a/lib/rooms/availableStudents.test.ts b/lib/rooms/availableStudents.test.ts
+new file mode 100644
+index 0000000..54b7636
+--- /dev/null
++++ b/lib/rooms/availableStudents.test.ts
+@@ -0,0 +1,28 @@
++import { describe, it, expect } from "vitest";
++import { splitAvailable } from "./availableStudents";
++
++const stu = (id: string) => ({ id, full_name: id });
++const mem = (id: string, status: string) => ({ status, profiles: { id } });
++
++describe("splitAvailable", () => {
++  it("keeps students who are not in the room", () => {
++    expect(splitAvailable([stu("a"), stu("b")], []).map((s) => s.id)).toEqual(["a", "b"]);
++  });
++  it("hides pending and accepted members", () => {
++    const r = splitAvailable([stu("a"), stu("b"), stu("c")], [mem("a", "pending"), mem("b", "accepted")]);
++    expect(r.map((s) => s.id)).toEqual(["c"]);
++  });
++  it("a student who DECLINED stays in the list, tagged so the UI can say so", () => {
++    const r = splitAvailable([stu("a"), stu("b")], [mem("a", "declined")]);
++    expect(r.map((s) => s.id)).toEqual(["a", "b"]);
++    expect(r[0].inviteStatus).toBe("declined");
++    expect(r[1].inviteStatus).toBeUndefined();
++  });
++  it("works when the joined profile arrives as a one-item array", () => {
++    const r = splitAvailable([stu("a"), stu("b")], [{ status: "accepted", profiles: [{ id: "a" }] }, { status: "declined", profiles: [{ id: "b" }] }]);
++    expect(r.map((s) => [s.id, s.inviteStatus])).toEqual([["b", "declined"]]);
++  });
++  it("ignores members whose profile could not be read", () => {
++    expect(splitAvailable([stu("a")], [{ status: "accepted", profiles: null }]).map((s) => s.id)).toEqual(["a"]);
++  });
++});
+diff --git a/lib/rooms/availableStudents.ts b/lib/rooms/availableStudents.ts
+new file mode 100644
+index 0000000..b88e7ed
+--- /dev/null
++++ b/lib/rooms/availableStudents.ts
+@@ -0,0 +1,25 @@
++// Which students can still be invited to a room?
++//  - not yet in the room            -> available
++//  - invited and DECLINED           -> available again (tagged), so the teacher can re-invite
++//  - pending or accepted            -> not available
++type P = { id?: string } | null | undefined;
++// Supabase may type the joined profile as an object or a one-item array.
++export type MemberLike = { status: string; profiles?: P | P[] };
++
++export function splitAvailable<T extends { id: string }>(
++  students: T[],
++  members: MemberLike[],
++): (T & { inviteStatus?: "declined" })[] {
++  const blocked = new Set<string>();
++  const declined = new Set<string>();
++  for (const m of members) {
++    const prof = Array.isArray(m.profiles) ? m.profiles[0] : m.profiles;
++    const id = prof?.id;
++    if (!id) continue;
++    if (m.status === "declined") declined.add(id);
++    else blocked.add(id);
++  }
++  return students
++    .filter((s) => !blocked.has(s.id))
++    .map((s) => (declined.has(s.id) ? { ...s, inviteStatus: "declined" as const } : s));
++}
+diff --git a/messages/en.json b/messages/en.json
+index 9a37b07..d20bcb9 100644
+--- a/messages/en.json
++++ b/messages/en.json
+@@ -182,7 +182,12 @@
+     "of": "of",
+     "selectAll": "Select all ({count})",
+     "deselectAll": "Deselect all",
+-    "invitedSkipped": "Invited {count} student(s). {skipped} already in this room or already invited."
++    "invitedSkipped": "Invited {count} student(s). {skipped} already in this room or already invited.",
++    "grade": "Grade",
++    "allGrades": "All grades",
++    "noGrade": "No grade set",
++    "declinedBefore": "Declined earlier",
++    "otherGradesHidden": "{count} student(s) from other grades are hidden."
+   },
+   "RoomEdit": {
+     "edit": "Edit",
+diff --git a/messages/tl.json b/messages/tl.json
+index 116af37..74bd2b1 100644
+--- a/messages/tl.json
++++ b/messages/tl.json
+@@ -182,7 +182,12 @@
+     "of": "ng",
+     "selectAll": "Piliin lahat ({count})",
+     "deselectAll": "I-deselect lahat",
+-    "invitedSkipped": "Na-invite ang {count} student. {skipped} ang nasa room na o na-invite na."
++    "invitedSkipped": "Na-invite ang {count} student. {skipped} ang nasa room na o na-invite na.",
++    "grade": "Grade",
++    "allGrades": "Lahat ng grade",
++    "noGrade": "Walang grade",
++    "declinedBefore": "Nag-decline dati",
++    "otherGradesHidden": "May {count} estudyante mula sa ibang grade na nakatago."
+   },
+   "RoomEdit": {
+     "edit": "I-edit",
+diff --git a/src/app/[locale]/(dashboard)/rooms/[roomId]/InviteStudentsPanel.test.tsx b/src/app/[locale]/(dashboard)/rooms/[roomId]/InviteStudentsPanel.test.tsx
+new file mode 100644
+index 0000000..4867637
+--- /dev/null
++++ b/src/app/[locale]/(dashboard)/rooms/[roomId]/InviteStudentsPanel.test.tsx
+@@ -0,0 +1,81 @@
++import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
++import { render, screen, fireEvent, cleanup, within, act } from "@testing-library/react";
++
++vi.mock("next-intl", () => ({
++  useTranslations: () => (key: string, vals?: Record<string, unknown>) => (vals ? `${key}:${JSON.stringify(vals)}` : key),
++}));
++vi.mock("@/i18n/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
++vi.mock("@/components/Avatar", () => ({ default: () => null }));
++const invite = vi.hoisted(() => vi.fn());
++vi.mock("../actions", () => ({ inviteStudents: invite }));
++
++import InviteStudentsPanel from "./InviteStudentsPanel";
++
++const s = (id: string, grade: string | null, section: string | null, extra = {}) => ({
++  id, full_name: `Name ${id}`, email: `${id}@x.com`, grade_level: grade, section, created_by: "t1", ...extra,
++});
++const students = [
++  s("a1", "Grade 10", "Archimedes"),
++  s("a2", "grade 10", "Aristotle"),
++  s("h1", "Grade 8", "Hydrogen"),
++  s("u1", "Grade 9", "Uranium"),
++];
++const mount = (roomName: string, list: any[] = students, all: any[] = students) =>
++  render(<InviteStudentsPanel roomId="r1" roomName={roomName} availableStudents={list} allStudents={all} currentUserId="t1" />);
++const names = () => screen.queryAllByText(/^Name /).map((e) => e.textContent);
++
++beforeEach(() => invite.mockReset().mockResolvedValue({ ok: true, invited: 2, skipped: 0 }));
++afterEach(cleanup);
++
++describe("InviteStudentsPanel", () => {
++  it("a 'Grade 10' room starts on Grade 10: both sections shown, other grades hidden", () => {
++    mount("Grade 10 - Archimedes");
++    expect(names()).toEqual(["Name a1", "Name a2"]); // Archimedes AND Aristotle
++    expect(screen.getByText(/otherGradesHidden:\{"count":2\}/)).toBeTruthy();
++    expect((screen.getByLabelText("grade") as HTMLSelectElement).value).toBe("10");
++  });
++  it("'All grades' brings the other levels back", () => {
++    mount("Grade 10 - Archimedes");
++    fireEvent.change(screen.getByLabelText("grade"), { target: { value: "" } });
++    expect(names()).toHaveLength(4);
++    expect(screen.queryByText(/otherGradesHidden/)).toBeNull();
++  });
++  it("section choices belong to the chosen grade only", () => {
++    mount("Grade 10 - Archimedes");
++    const section = screen.getByLabelText("section");
++    const opts = within(section).getAllByRole("option").map((o) => o.textContent);
++    expect(opts).toEqual(["allSections", "Archimedes", "Aristotle"]); // no Hydrogen / Uranium
++    fireEvent.change(section, { target: { value: "Aristotle" } });
++    expect(names()).toEqual(["Name a2"]);
++  });
++  it("switching grade resets the section filter", () => {
++    mount("Grade 10 - Archimedes");
++    fireEvent.change(screen.getByLabelText("section"), { target: { value: "Aristotle" } });
++    fireEvent.change(screen.getByLabelText("grade"), { target: { value: "8" } });
++    expect((screen.getByLabelText("section") as HTMLSelectElement).value).toBe("");
++    expect(names()).toEqual(["Name h1"]);
++  });
++  it("a room name without a grade (or a grade nobody has) shows everyone", () => {
++    mount("Science Club");
++    expect(names()).toHaveLength(4);
++    cleanup();
++    mount("Grade 12 - STEM");
++    expect(names()).toHaveLength(4);
++  });
++  it("a student who declined earlier is listed again with a badge", () => {
++    mount("Grade 10 - Archimedes", [{ ...students[0], inviteStatus: "declined" as const }, students[1]], students);
++    expect(screen.getByText("declinedBefore")).toBeTruthy();
++    expect(names()).toContain("Name a1");
++  });
++  it("'select all' + Invite sends only the students that are visible", async () => {
++    mount("Grade 10 - Archimedes");
++    fireEvent.click(screen.getByText(/selectAll/));
++    await act(async () => { fireEvent.click(screen.getByText(/inviteSelected/)); });
++    expect(invite).toHaveBeenCalledWith("r1", ["a1", "a2"]);
++  });
++  it("search still works inside the grade scope", () => {
++    mount("Grade 10 - Archimedes");
++    fireEvent.change(screen.getByPlaceholderText("searchPlaceholder"), { target: { value: "a2@" } });
++    expect(names()).toEqual(["Name a2"]);
++  });
++});
+diff --git a/src/app/[locale]/(dashboard)/rooms/[roomId]/InviteStudentsPanel.tsx b/src/app/[locale]/(dashboard)/rooms/[roomId]/InviteStudentsPanel.tsx
+index d6fe442..9eea179 100644
+--- a/src/app/[locale]/(dashboard)/rooms/[roomId]/InviteStudentsPanel.tsx
++++ b/src/app/[locale]/(dashboard)/rooms/[roomId]/InviteStudentsPanel.tsx
+@@ -3,7 +3,8 @@
+ import { useState, useTransition, useMemo } from "react";
+ import { useTranslations } from "next-intl";
+ import { useRouter } from "@/i18n/navigation";
+-import { UserPlus, Check, Search, Filter } from "lucide-react";
++import { UserPlus, Check, Search } from "lucide-react";
++import { gradeKey, inferGradeFromName, compareGradeKeys } from "@/lib/grade";
+ import { inviteStudents } from "../actions";
+ import { Button } from "@/components/ui/Button";
+ import { Card } from "@/components/ui/Card";
+@@ -21,15 +22,23 @@ type Student = {
+   avatar_url?: string | null;
+   avatar_pending?: boolean | null;
+   signedAvatarUrl?: string | null;
++  /** set when this student already declined an invitation to this room */
++  inviteStatus?: "declined";
+ };
+ 
++const NO_GRADE = "__none__";
++const selectClass =
++  "w-full h-10 px-3 rounded-xl border border-border bg-background text-foreground text-sm focus:outline-none focus:ring-2 focus:ring-brand/40";
++
+ export default function InviteStudentsPanel({
+   roomId,
++  roomName,
+   availableStudents,
+   allStudents,
+   currentUserId,
+ }: {
+   roomId: string;
++  roomName: string;
+   availableStudents: Student[];
+   allStudents: Student[];
+   currentUserId: string;
+@@ -42,51 +51,62 @@ export default function InviteStudentsPanel({
+   const [error, setError] = useState<string | null>(null);
+   const [search, setSearch] = useState("");
+   const [sectionFilter, setSectionFilter] = useState<string>("");
+-  const [showSectionFilter, setShowSectionFilter] = useState(false);
+   const [tab, setTab] = useState<"my" | "all">("my");
+ 
+-  const filtered = useMemo(() => {
+-    const source = tab === "my" ? availableStudents : allStudents;
+-
+-    return source.filter((s) => {
+-      const q = search.toLowerCase();
+-      const matchesSearch =
+-        !q ||
+-        s.full_name.toLowerCase().includes(q) ||
+-        s.email.toLowerCase().includes(q);
++  // A room called "Grade 10 - Archimedes" starts on Grade 10 (all its sections),
++  // so students of other levels are not mixed in by accident. The teacher can
++  // still pick another grade or "All grades".
++  const [gradeFilter, setGradeFilter] = useState<string>(() => {
++    const inferred = inferGradeFromName(roomName);
++    if (!inferred) return "";
++    const exists = [...availableStudents, ...allStudents].some(
++      (s) => gradeKey(s.grade_level) === inferred,
++    );
++    return exists ? inferred : "";
++  });
+ 
+-      let matchesSection = true;
+-      if (sectionFilter) {
+-        const [filterGrade, filterSection] = sectionFilter
+-          .split(" - ")
+-          .map((p) => p.trim().toLowerCase());
++  const source = tab === "my" ? availableStudents : allStudents;
++  const keyOf = (s: Student) => gradeKey(s.grade_level) || NO_GRADE;
+ 
+-        const studentGrade = (s.grade_level ?? "").trim().toLowerCase();
+-        const studentSection = (s.section ?? "").trim().toLowerCase();
++  const gradeOptions = useMemo(() => {
++    const map = new Map<string, string>();
++    for (const s of source) {
++      const k = keyOf(s);
++      if (!map.has(k)) map.set(k, s.grade_level?.trim() || t("noGrade"));
++    }
++    if (gradeFilter && !map.has(gradeFilter)) map.set(gradeFilter, `Grade ${gradeFilter}`);
++    return [...map.entries()].sort(([a], [b]) =>
++      a === NO_GRADE ? 1 : b === NO_GRADE ? -1 : compareGradeKeys(a, b),
++    );
++  }, [source, gradeFilter, t]);
+ 
+-        const matchesGrade = !filterGrade || studentGrade === filterGrade;
+-        const sectionMatch = !filterSection || studentSection === filterSection;
++  const inGrade = useMemo(
++    () => source.filter((s) => !gradeFilter || keyOf(s) === gradeFilter),
++    [source, gradeFilter],
++  );
+ 
+-        matchesSection = matchesGrade && sectionMatch;
+-      }
++  // Sections offered = only those that exist in the chosen grade
++  const sectionOptions = useMemo(() => {
++    const map = new Map<string, string>();
++    for (const s of inGrade) {
++      const label = s.section?.trim();
++      if (label && !map.has(label.toLowerCase())) map.set(label.toLowerCase(), label);
++    }
++    return [...map.values()].sort((a, b) => a.localeCompare(b));
++  }, [inGrade]);
+ 
++  const filtered = useMemo(() => {
++    const q = search.trim().toLowerCase();
++    return inGrade.filter((s) => {
++      const matchesSearch =
++        !q || s.full_name.toLowerCase().includes(q) || s.email.toLowerCase().includes(q);
++      const matchesSection =
++        !sectionFilter || (s.section ?? "").trim().toLowerCase() === sectionFilter.toLowerCase();
+       return matchesSearch && matchesSection;
+     });
+-  }, [availableStudents, allStudents, tab, search, sectionFilter]);
++  }, [inGrade, search, sectionFilter]);
+ 
+-  const allSections = useMemo(() => {
+-    const set = new Set<string>();
+-    allStudents.forEach((s) => {
+-      if (s.grade_level && s.section) {
+-        set.add(`${s.grade_level} - ${s.section}`);
+-      } else if (s.section) {
+-        set.add(s.section);
+-      } else if (s.grade_level) {
+-        set.add(s.grade_level);
+-      }
+-    });
+-    return Array.from(set).sort();
+-  }, [allStudents]);
++  const hiddenByGrade = source.length - inGrade.length;
+ 
+   function toggle(id: string) {
+     setSelected((prev) =>
+@@ -179,66 +199,66 @@ export default function InviteStudentsPanel({
+         </button>
+       </div>
+ 
+-      {/* Search + Filter */}
+-      <div className="flex gap-2">
+-        <div className="relative flex-1">
+-          <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground pointer-events-none" />
+-          <input
+-            type="text"
+-            placeholder={t("searchPlaceholder")}
+-            value={search}
+-            onChange={(e) => setSearch(e.target.value)}
+-            className="w-full h-10 pl-9 pr-3 rounded-xl border border-border bg-background text-foreground text-sm focus:outline-none focus:ring-2 focus:ring-brand/40"
+-          />
+-        </div>
+-        {allSections.length > 0 && (
+-          <button
+-            onClick={() => setShowSectionFilter((s) => !s)}
+-            className={`h-10 px-3 rounded-xl border transition-colors flex items-center gap-1.5 text-sm font-medium shrink-0 ${
+-              sectionFilter
+-                ? "border-brand bg-blue-50 dark:bg-blue-950 text-brand"
+-                : "border-border bg-background hover:bg-muted"
+-            }`}
+-          >
+-            <Filter className="w-4 h-4" />
+-            {sectionFilter || t("section")}
+-          </button>
+-        )}
++      {/* Search */}
++      <div className="relative">
++        <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground pointer-events-none" />
++        <input
++          type="text"
++          placeholder={t("searchPlaceholder")}
++          value={search}
++          onChange={(e) => setSearch(e.target.value)}
++          className="w-full h-10 pl-9 pr-3 rounded-xl border border-border bg-background text-foreground text-sm focus:outline-none focus:ring-2 focus:ring-brand/40"
++        />
+       </div>
+ 
+-      {/* Section filter dropdown */}
+-      {showSectionFilter && allSections.length > 0 && (
+-        <div className="bg-card rounded-xl border border-border p-2 space-y-1">
++      {/* Grade + Section */}
++      <div className="grid grid-cols-2 gap-2">
++        <select
++          aria-label={t("grade")}
++          value={gradeFilter}
++          onChange={(e) => {
++            setGradeFilter(e.target.value);
++            setSectionFilter("");
++          }}
++          className={selectClass}
++        >
++          <option value="">{t("allGrades")}</option>
++          {gradeOptions.map(([key, label]) => (
++            <option key={key} value={key}>
++              {label}
++            </option>
++          ))}
++        </select>
++        <select
++          aria-label={t("section")}
++          value={sectionFilter}
++          onChange={(e) => setSectionFilter(e.target.value)}
++          disabled={sectionOptions.length === 0}
++          className={`${selectClass} disabled:opacity-50`}
++        >
++          <option value="">{t("allSections")}</option>
++          {sectionOptions.map((sec) => (
++            <option key={sec} value={sec}>
++              {sec}
++            </option>
++          ))}
++        </select>
++      </div>
++
++      {hiddenByGrade > 0 && (
++        <p className="text-xs text-muted-foreground">
++          {t("otherGradesHidden", { count: hiddenByGrade })}{" "}
+           <button
++            type="button"
+             onClick={() => {
++              setGradeFilter("");
+               setSectionFilter("");
+-              setShowSectionFilter(false);
+             }}
+-            className={`w-full text-left px-3 py-2 rounded-lg text-sm transition-colors ${
+-              !sectionFilter
+-                ? "bg-brand text-brand-foreground"
+-                : "hover:bg-muted"
+-            }`}
++            className="text-brand hover:underline font-medium"
+           >
+-            {t("allSections")}
++            {t("allGrades")}
+           </button>
+-          {allSections.map((s) => (
+-            <button
+-              key={s}
+-              onClick={() => {
+-                setSectionFilter(s);
+-                setShowSectionFilter(false);
+-              }}
+-              className={`w-full text-left px-3 py-2 rounded-lg text-sm transition-colors ${
+-                sectionFilter === s
+-                  ? "bg-brand text-brand-foreground"
+-                  : "hover:bg-muted"
+-              }`}
+-            >
+-              {s}
+-            </button>
+-          ))}
+-        </div>
++        </p>
+       )}
+ 
+       {/* Toolbar */}
+@@ -344,6 +364,11 @@ export default function InviteStudentsPanel({
+                           {s.section}
+                         </span>
+                       )}
++                      {s.inviteStatus === "declined" && (
++                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-red-100 dark:bg-red-950 text-red-700 dark:text-red-300">
++                          {t("declinedBefore")}
++                        </span>
++                      )}
+                       {!isOwn && tab === "all" && (
+                         <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300">
+                           {t("fromOtherTeacher")}
+diff --git a/src/app/[locale]/(dashboard)/rooms/[roomId]/page.tsx b/src/app/[locale]/(dashboard)/rooms/[roomId]/page.tsx
+index fdb0b5f..13a8617 100644
+--- a/src/app/[locale]/(dashboard)/rooms/[roomId]/page.tsx
++++ b/src/app/[locale]/(dashboard)/rooms/[roomId]/page.tsx
+@@ -18,6 +18,7 @@ import { Badge } from "@/components/ui/Badge";
+ import { Button } from "@/components/ui/Button";
+ import { EmptyState } from "@/components/ui/EmptyState";
+ import InviteStudentsPanel from "./InviteStudentsPanel";
++import { splitAvailable } from "@/lib/rooms/availableStudents";
+ import DeleteRoomButton from "./DeleteRoomButton";
+ import QuizStatusBadge from "@/components/QuizStatusBadge";
+ import EditRoomModal from "./EditRoomModal";
+@@ -66,8 +67,6 @@ export default async function RoomDetailPage({
+     .eq("room_id", roomId)
+     .order("invited_at", { ascending: false });
+ 
+-  const memberIds = new Set((members ?? []).map((m: any) => m.profiles?.id));
+-
+   // =====================================================
+   // FETCH AVAILABLE STUDENTS
+   // =====================================================
+@@ -84,7 +83,8 @@ export default async function RoomDetailPage({
+       .eq("created_by", me.id)
+       .order("full_name");
+ 
+-    myStudents = (ownStudents ?? []).filter((s: any) => !memberIds.has(s.id));
++    // Declined students stay available so they can be invited again.
++    myStudents = splitAvailable(ownStudents ?? [], members ?? []);
+ 
+     const { data: everyone } = await supabase
+       .from("profiles")
+@@ -94,7 +94,7 @@ export default async function RoomDetailPage({
+       .eq("role", "student")
+       .order("full_name");
+ 
+-    allStudents = (everyone ?? []).filter((s: any) => !memberIds.has(s.id));
++    allStudents = splitAvailable(everyone ?? [], members ?? []);
+   }
+ 
+   // =====================================================
+@@ -260,6 +260,7 @@ export default async function RoomDetailPage({
+           >
+             <InviteStudentsPanel
+               roomId={room.id}
++              roomName={room.name}
+               availableStudents={myStudentsWithUrls}
+               allStudents={allStudentsWithUrls}
+               currentUserId={me.id}

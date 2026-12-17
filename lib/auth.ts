@@ -1,3 +1,4 @@
+import { cache } from "react";
 import { createClient } from "@/lib/supabase/server";
 
 export type Profile = {
@@ -30,3 +31,11 @@ export async function getCurrentProfile(): Promise<Profile | null> {
 
   return profile;
 }
+
+/**
+ * Same as getCurrentProfile(), but computed once per request.
+ * Use it in pages / layouts / server components (the nav bar and the page
+ * both need the profile). Server ACTIONS keep using getCurrentProfile()
+ * so they always read fresh data after a change.
+ */
+export const getCachedProfile = cache(getCurrentProfile);

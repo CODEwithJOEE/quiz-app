@@ -1,5 +1,5 @@
 import { redirect } from "@/i18n/navigation";
-import { getCurrentProfile } from "@/lib/auth";
+import { getCachedProfile } from "@/lib/auth";
 import { setRequestLocale } from "next-intl/server";
 
 export default async function RootPage({
@@ -9,6 +9,6 @@ export default async function RootPage({
 }) {
   const { locale } = await params;
   setRequestLocale(locale);
-  const me = await getCurrentProfile();
+  const me = await getCachedProfile();
   redirect({ href: me ? "/home" : "/login", locale });
 }

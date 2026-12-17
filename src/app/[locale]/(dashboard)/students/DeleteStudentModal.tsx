@@ -32,14 +32,15 @@ export default function DeleteStudentModal({
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
 
-  const deleteDate = new Date(
-    Date.now() + RETENTION_DAYS * 24 * 60 * 60 * 1000,
-  );
-  const deleteDateStr = deleteDate.toLocaleDateString();
+  // Computed when the dialog opens (Date.now() must not run during render)
+  const [deleteDateStr, setDeleteDateStr] = useState("");
 
   function handleOpen() {
     setError(null);
     setSuccess(false);
+    setDeleteDateStr(
+      new Date(Date.now() + RETENTION_DAYS * 24 * 60 * 60 * 1000).toLocaleDateString(),
+    );
     setOpen(true);
   }
 

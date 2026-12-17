@@ -2,12 +2,13 @@ export const dynamic = "force-dynamic";
 
 import { redirect, Link } from "@/i18n/navigation";
 import { DoorOpen, Plus, Users, Clock, BookOpen, Inbox } from "lucide-react";
-import { getCurrentProfile } from "@/lib/auth";
+import { getCachedProfile } from "@/lib/auth";
 import { getTeacherRooms, getStudentRooms } from "@/lib/rooms";
 import { Button } from "@/components/ui/Button";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { Badge } from "@/components/ui/Badge";
 import { setRequestLocale, getTranslations } from "next-intl/server";
+import LiveRefresh from "@/components/LiveRefresh";
 
 export default async function RoomsPage({
   params,
@@ -17,7 +18,7 @@ export default async function RoomsPage({
   const { locale } = await params; // ✅ ITO ANG FIX
   setRequestLocale(locale);
 
-  const me = await getCurrentProfile();
+  const me = await getCachedProfile();
   if (!me) {
     redirect({ href: "/login", locale });
     return null;
@@ -44,6 +45,7 @@ async function TeacherRoomsView({
 
   return (
     <div className="space-y-5">
+      <LiveRefresh channel="live-rooms-list-teacher" tables={[{ table: "room_members" }]} />
       <div className="flex justify-between items-center">
         <div>
           <h1 className="text-xl font-bold">{t("myRooms")}</h1>
@@ -132,6 +134,7 @@ async function StudentRoomsView({
 
   return (
     <div className="space-y-5">
+      <LiveRefresh channel="live-rooms-list-student" tables={[{ table: "room_members" }]} />
       <div>
         <h1 className="text-xl font-bold">{t("myRooms")}</h1>
         <p className="text-xs text-muted-foreground">

@@ -3,12 +3,12 @@
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import { getCurrentProfile } from "@/lib/auth";
+import { detectImageKind } from "@/lib/avatarFile";
 
 const MAX_FILE_SIZE = 2 * 1024 * 1024; // 2 MB
-const ALLOWED_TYPES = ["image/jpeg", "image/png", "image/webp"];
 
 // =====================================================
-// STUDENT/TEACHER: Upload avatar (goes to pending)
+// STUDENT/TEACHER: Upload avatar (students go to pending)
 // =====================================================
 export async function uploadAvatar(formData: FormData) {
   const me = await getCurrentProfile();
@@ -17,62 +17,65 @@ export async function uploadAvatar(formData: FormData) {
   const file = formData.get("file") as File | null;
   if (!file) return { error: "Walang file na ni-upload" };
 
-  // Validate
   if (file.size > MAX_FILE_SIZE) {
     return { error: "Sobra ang laki ng file. Max 2 MB lang." };
   }
 
-  if (!ALLOWED_TYPES.includes(file.type)) {
+  // Trust the file's CONTENT, not the name/type the browser reports.
+  const head = new Uint8Array(await file.slice(0, 16).arrayBuffer());
+  const kind = detectImageKind(head);
+  if (!kind) {
     return { error: "Hindi supported ang file type. JPEG, PNG, o WebP lang." };
   }
 
   const supabase = await createClient();
+  const fileName = `${me.id}/avatar-${Date.now()}.${kind.ext}`;
 
-  // Determine file extension
-  const ext = file.name.split(".").pop()?.toLowerCase() || "jpg";
-  const fileName = `${me.id}/avatar-${Date.now()}.${ext}`;
-
-  // Delete old files in user's folder first
-  const { data: oldFiles } = await supabase.storage.from("avatars").list(me.id);
-
-  if (oldFiles && oldFiles.length > 0) {
-    await supabase.storage
-      .from("avatars")
-      .remove(oldFiles.map((f) => `${me.id}/${f.name}`));
-  }
-
-  // Upload new file
+  // 1) Upload the NEW file first. The old photo is untouched until the
+  //    new one is safely stored and the profile points to it.
   const { error: uploadError } = await supabase.storage
     .from("avatars")
     .upload(fileName, file, {
+      contentType: kind.mime,
       cacheControl: "3600",
-      upsert: true,
+      upsert: false,
     });
-
   if (uploadError) return { error: uploadError.message };
 
-  // Determine if auto-approve (teachers and admins don't need approval)
+  // Teachers and admins don't need approval
   const needsApproval = me.role === "student";
 
-  // Update profile
+  // 2) Point the profile at the new file
   const { error: updateError } = await supabase
     .from("profiles")
     .update({
       avatar_url: fileName,
-      avatar_pending: needsApproval, // ← Only students need approval
+      avatar_pending: needsApproval,
       avatar_rejected_reason: null,
       avatar_uploaded_at: new Date().toISOString(),
     })
     .eq("id", me.id);
 
   if (updateError) {
-    // Clean up uploaded file
+    // Roll back only the new file; the previous avatar is still intact.
     await supabase.storage.from("avatars").remove([fileName]);
     return { error: updateError.message };
   }
 
+  // 3) Only now remove the previous files (best effort)
+  try {
+    const { data: oldFiles } = await supabase.storage.from("avatars").list(me.id);
+    const stale = (oldFiles ?? [])
+      .map((f) => `${me.id}/${f.name}`)
+      .filter((path) => path !== fileName);
+    if (stale.length > 0) await supabase.storage.from("avatars").remove(stale);
+  } catch {
+    /* a leftover old file is harmless */
+  }
+
   revalidatePath("/profile");
-  return { ok: true, pending: true };
+  revalidatePath("/pending-photos");
+  return { ok: true, pending: needsApproval };
 }
 
 // =====================================================
@@ -112,7 +115,7 @@ export async function approveAvatar(studentId: string) {
 
   revalidatePath("/profile");
   revalidatePath("/students");
-  revalidatePath("/admin/pending-photos");
+  revalidatePath("/pending-photos");
   return { ok: true };
 }
 
@@ -160,7 +163,7 @@ export async function rejectAvatar(studentId: string, reason: string) {
 
   revalidatePath("/profile");
   revalidatePath("/students");
-  revalidatePath("/admin/pending-photos");
+  revalidatePath("/pending-photos");
   return { ok: true };
 }
 

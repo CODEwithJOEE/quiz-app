@@ -9,7 +9,7 @@ import {
   XCircle,
   ArrowLeft,
 } from "lucide-react";
-import { getCurrentProfile } from "@/lib/auth";
+import { getCachedProfile } from "@/lib/auth";
 import { getStudentHistory, getStudentStats } from "./actions";
 import HistoryList from "./HistoryList";
 import { setRequestLocale, getTranslations } from "next-intl/server";
@@ -23,7 +23,7 @@ export default async function HistoryPage({
   setRequestLocale(locale);
   const t = await getTranslations("History");
 
-  const me = await getCurrentProfile();
+  const me = await getCachedProfile();
   if (!me) {
     redirect({ href: "/login", locale });
     return null;

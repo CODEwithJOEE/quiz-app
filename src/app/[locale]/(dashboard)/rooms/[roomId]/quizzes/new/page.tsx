@@ -2,7 +2,7 @@ export const dynamic = "force-dynamic";
 
 import { redirect, Link } from "@/i18n/navigation";
 import { ArrowLeft } from "lucide-react";
-import { getCurrentProfile } from "@/lib/auth";
+import { getCachedProfile } from "@/lib/auth";
 import CreateQuizForm from "./CreateQuizForm";
 import { setRequestLocale, getTranslations } from "next-intl/server";
 
@@ -15,7 +15,7 @@ export default async function NewQuizPage({
   setRequestLocale(locale);
   const t = await getTranslations("QuizCreate");
 
-  const me = await getCurrentProfile();
+  const me = await getCachedProfile();
   if (!me || me.role !== "teacher") {
     redirect({ href: "/rooms", locale });
   }

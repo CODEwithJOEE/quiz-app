@@ -9,6 +9,7 @@ import {
   AlertTriangle,
   Clock,
   Send,
+  CloudOff,
 } from "lucide-react";
 import { useAntiCheat } from "@/lib/quiz/useAntiCheat";
 import {
@@ -37,8 +38,27 @@ type Question = {
   rubric: string | null;
   options: Option[];
 };
+type SaveResult = { error?: string; code?: string } | undefined;
+type SaveStatus = "idle" | "saving" | "saved" | "error";
 
 const MAX_STRIKES = 3;
+const ESSAY_DEBOUNCE_MS = 1200;
+const SAVE_RETRY_DELAYS = [400, 1200, 3000];
+// Server said "stop": retrying will never help.
+const TERMINAL_CODES = new Set([
+  "time_up",
+  "closed",
+  "not_member",
+  "inactive",
+  "invalid_answer",
+  "too_long",
+  "forbidden",
+  "not_found",
+]);
+// ...and for these the attempt is effectively over -> go finalize.
+const ATTEMPT_OVER_CODES = new Set(["time_up", "closed", "not_member", "inactive"]);
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 function getWordCount(text: string): number {
   return text
@@ -51,26 +71,41 @@ export default function QuizRunner({
   attemptId,
   quiz,
   questions,
+  deadlineAt,
+  initialSecondsLeft,
+  initialSelected = {},
+  initialEssays = {},
+  initialStrikes = 0,
 }: {
   attemptId: string;
   quiz: { id: string; title: string; time_limit_minutes: number | null };
   questions: Question[];
+  /** local-clock epoch ms when time runs out (derived from server started_at) */
+  deadlineAt: number | null;
+  initialSecondsLeft: number | null;
+  initialSelected?: Record<string, string>;
+  initialEssays?: Record<string, string>;
+  initialStrikes?: number;
 }) {
   const router = useRouter();
-  const [currentIdx, setCurrentIdx] = useState(0);
-  const [selected, setSelected] = useState<Record<string, string>>({});
-  const [essayAnswers, setEssayAnswers] = useState<Record<string, string>>({});
-  const [submitting, setSubmitting] = useState(false);
-  const [warning, setWarning] = useState<{
-    type: string;
-    count: number;
-  } | null>(null);
-
   const t = useTranslations("QuizRunner");
-  const [timeLeft, setTimeLeft] = useState<number | null>(
-    quiz.time_limit_minutes ? quiz.time_limit_minutes * 60 : null,
+  const [currentIdx, setCurrentIdx] = useState(0);
+  const [selected, setSelected] = useState<Record<string, string>>(initialSelected);
+  const [essayAnswers, setEssayAnswers] = useState<Record<string, string>>(initialEssays);
+  const [submitting, setSubmitting] = useState(false);
+  const [terminated, setTerminated] = useState(false);
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [saveStatus, setSaveStatus] = useState<SaveStatus>("idle");
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [warning, setWarning] = useState<{ type: string; count: number } | null>(
+    initialStrikes > 0 ? { type: "resume", count: initialStrikes } : null,
   );
+  const [timeLeft, setTimeLeft] = useState<number | null>(initialSecondsLeft);
+
   const terminatedRef = useRef(false);
+  const finishingRef = useRef(false);
+  const autoSubmitTriedRef = useRef(false);
 
   const current = questions[currentIdx];
 
@@ -79,11 +114,151 @@ export default function QuizRunner({
     Object.keys(selected).length +
     Object.values(essayAnswers).filter((a) => a.trim().length > 0).length;
 
+  // ---------- Saving (autosave + retry + visible status) ----------
+  // key -> operation not yet confirmed by the server
+  const pending = useRef(
+    new Map<string, { fn: () => Promise<SaveResult>; failed: boolean }>(),
+  );
+  const versions = useRef<Record<string, number>>({});
+  const inflight = useRef(new Set<Promise<unknown>>());
+  const essayTimers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+  const dirtyEssays = useRef<Record<string, string>>({});
+
+  const syncStatus = useCallback(() => {
+    const ops = [...pending.current.values()];
+    setSaveStatus(
+      ops.length === 0 ? "saved" : ops.some((o) => o.failed) ? "error" : "saving",
+    );
+  }, []);
+
+  const finalizeRef = useRef<(auto: boolean) => Promise<void>>(async () => {});
+
+  const persist = useCallback(
+    (key: string, fn: () => Promise<SaveResult>) => {
+      const version = (versions.current[key] ?? 0) + 1;
+      versions.current[key] = version;
+      pending.current.set(key, { fn, failed: false });
+      syncStatus();
+
+      const run = (async () => {
+        let ok = false;
+        for (let i = 0; i <= SAVE_RETRY_DELAYS.length; i++) {
+          if (versions.current[key] !== version) return true; // superseded
+          try {
+            const res = await fn();
+            if (!res?.error) {
+              ok = true;
+              break;
+            }
+            if (res.code && TERMINAL_CODES.has(res.code)) {
+              setSaveError(res.error ?? null);
+              if (ATTEMPT_OVER_CODES.has(res.code)) void finalizeRef.current(true);
+              break;
+            }
+          } catch {
+            /* network error -> retry */
+          }
+          if (i < SAVE_RETRY_DELAYS.length) await sleep(SAVE_RETRY_DELAYS[i]);
+        }
+        if (versions.current[key] !== version) return true;
+        if (ok) {
+          pending.current.delete(key);
+          setSaveError(null);
+        } else {
+          pending.current.set(key, { fn, failed: true });
+        }
+        syncStatus();
+        return ok;
+      })();
+
+      inflight.current.add(run);
+      void run.finally(() => inflight.current.delete(run));
+      return run;
+    },
+    [syncStatus],
+  );
+
+  const saveEssayNow = useCallback(
+    (qid: string) => {
+      const timer = essayTimers.current[qid];
+      if (timer) {
+        clearTimeout(timer);
+        delete essayTimers.current[qid];
+      }
+      const text = dirtyEssays.current[qid];
+      if (text === undefined) return;
+      void persist(`e:${qid}`, () => saveEssayAnswerAction(attemptId, qid, text)).then(
+        (ok) => {
+          if (ok && dirtyEssays.current[qid] === text) delete dirtyEssays.current[qid];
+        },
+      );
+    },
+    [attemptId, persist],
+  );
+
+  /** Push every pending/failed save and wait. Returns true if all confirmed. */
+  const flushAll = useCallback(async (): Promise<boolean> => {
+    Object.keys(dirtyEssays.current).forEach((qid) => saveEssayNow(qid));
+    for (const [key, op] of [...pending.current.entries()]) {
+      if (op.failed) void persist(key, op.fn);
+    }
+    while (inflight.current.size > 0) {
+      await Promise.allSettled([...inflight.current]);
+    }
+    return pending.current.size === 0;
+  }, [persist, saveEssayNow]);
+
+  // ---------- Finish (submit) ----------
+  const finalize = useCallback(
+    async (auto: boolean) => {
+      if (finishingRef.current || terminatedRef.current) return;
+      finishingRef.current = true;
+      setSubmitting(true);
+      setSubmitError(null);
+      setConfirmOpen(false);
+
+      const saved = await flushAll();
+      if (!saved && !auto) {
+        // Do not let a student submit while answers are not on the server.
+        finishingRef.current = false;
+        setSubmitting(false);
+        setSubmitError(t("saveFailedSubmit"));
+        return;
+      }
+
+      for (let i = 0; i < 5; i++) {
+        try {
+          const res = await submitAttempt(attemptId, "submitted");
+          if (!res?.error) {
+            router.replace(`/quiz/${quiz.id}/result`);
+            return;
+          }
+          if (res.code === "not_found" || res.code === "forbidden") break;
+        } catch {
+          /* retry */
+        }
+        await sleep(1000 * (i + 1));
+      }
+      finishingRef.current = false;
+      setSubmitting(false);
+      setSubmitError(t("submitFailed"));
+    },
+    [attemptId, quiz.id, router, flushAll, t],
+  );
+
+  useEffect(() => {
+    finalizeRef.current = finalize;
+  }, [finalize]);
+
   // ---------- Anti-cheat ----------
   const handleViolation = useCallback(
     async (type: string, count: number) => {
-      await logIntegrityEvent(attemptId, type, { count });
       setWarning({ type, count });
+      try {
+        await logIntegrityEvent(attemptId, type, { count });
+      } catch {
+        /* offline: the warning still shows */
+      }
     },
     [attemptId],
   );
@@ -92,61 +267,81 @@ export default function QuizRunner({
     async (type: string, count: number) => {
       if (terminatedRef.current) return;
       terminatedRef.current = true;
+      setTerminated(true);
 
-      await logIntegrityEvent(attemptId, "MAX_STRIKES_REACHED", {
-        type,
-        count,
-      });
-      await terminateAttempt(attemptId, `max_strikes:${type}`);
-
+      try {
+        await logIntegrityEvent(attemptId, "MAX_STRIKES_REACHED", { type, count });
+      } catch {
+        /* ignore */
+      }
+      for (let i = 0; i < 3; i++) {
+        try {
+          const res = await terminateAttempt(attemptId, `max_strikes:${type}`);
+          if (!res?.error) break;
+        } catch {
+          /* retry */
+        }
+        await sleep(800 * (i + 1));
+      }
       router.replace(`/quiz/${quiz.id}/result`);
     },
     [attemptId, quiz.id, router],
   );
 
   useAntiCheat({
-    enabled: !submitting && !terminatedRef.current,
+    enabled: !submitting && !terminated,
     maxStrikes: MAX_STRIKES,
+    initialStrikes,
     onViolation: handleViolation,
     onMaxStrikes: handleMaxStrikes,
   });
 
-  // ---------- Timer ----------
+  // Strikes recorded before a refresh already hit the limit
   useEffect(() => {
-    if (timeLeft === null) return;
-    if (timeLeft <= 0) {
-      handleAutoSubmit();
-      return;
-    }
-    const t = setTimeout(
-      () => setTimeLeft((s) => (s === null ? null : s - 1)),
-      1000,
-    );
-    return () => clearTimeout(t);
+    if (initialStrikes >= MAX_STRIKES) void handleMaxStrikes("resume", initialStrikes);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [timeLeft]);
+  }, []);
 
-  async function pickOption(optionId: string) {
-    if (!current) return;
-    setSelected((prev) => ({ ...prev, [current.id]: optionId }));
-    await saveAnswer(attemptId, current.id, optionId);
+  // ---------- Timer (derived from the server deadline, not a counter) ----------
+  useEffect(() => {
+    if (deadlineAt === null) return;
+    const tick = () => {
+      const left = Math.max(0, Math.ceil((deadlineAt - Date.now()) / 1000));
+      setTimeLeft(left);
+      // auto-submit once; the Retry button handles a failed attempt
+      if (left === 0 && !autoSubmitTriedRef.current) {
+        autoSubmitTriedRef.current = true;
+        void finalizeRef.current(true);
+      }
+    };
+    tick();
+    const id = setInterval(tick, 500);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      clearInterval(id);
+      document.removeEventListener("visibilitychange", tick);
+    };
+  }, [deadlineAt]);
+
+  useEffect(() => {
+    const timers = essayTimers.current;
+    return () => Object.values(timers).forEach(clearTimeout);
+  }, []);
+
+  // ---------- Handlers ----------
+  function pickOption(optionId: string) {
+    if (!current || submitting) return;
+    const qid = current.id;
+    setSelected((prev) => ({ ...prev, [qid]: optionId }));
+    void persist(`m:${qid}`, () => saveAnswer(attemptId, qid, optionId));
   }
 
-  async function handleAutoSubmit() {
-    if (submitting || terminatedRef.current) return;
-    setSubmitting(true);
-    await submitAttempt(attemptId, "submitted");
-    router.replace(`/quiz/${quiz.id}/result`);
-  }
-
-  async function handleManualSubmit() {
-    const unanswered = questions.length - answeredCount;
-    const msg =
-      unanswered > 0
-        ? t("submitConfirmUnanswered", { count: unanswered })
-        : t("submitConfirmAnswered");
-    if (!confirm(msg)) return;
-    await handleAutoSubmit();
+  function changeEssay(qid: string, text: string) {
+    if (submitting) return;
+    setEssayAnswers((prev) => ({ ...prev, [qid]: text }));
+    dirtyEssays.current[qid] = text;
+    clearTimeout(essayTimers.current[qid]);
+    essayTimers.current[qid] = setTimeout(() => saveEssayNow(qid), ESSAY_DEBOUNCE_MS);
   }
 
   if (!current) {
@@ -158,6 +353,7 @@ export default function QuizRunner({
   const progressPercent = (answeredCount / questions.length) * 100;
 
   const timerUrgent = timeLeft !== null && timeLeft < 60;
+  const unanswered = questions.length - answeredCount;
   const mm =
     timeLeft !== null
       ? String(Math.floor(timeLeft / 60)).padStart(2, "0")
@@ -180,6 +376,14 @@ export default function QuizRunner({
               <span className="text-xs text-muted-foreground">
                 {t("answered", { count: answeredCount })}
               </span>
+              {saveStatus === "saving" && (
+                <span className="text-[11px] text-muted-foreground">{t("saving")}</span>
+              )}
+              {saveStatus === "saved" && (
+                <span className="text-[11px] text-green-600 dark:text-green-400">
+                  ✓ {t("saved")}
+                </span>
+              )}
             </div>
             {timeLeft !== null && (
               <div
@@ -217,6 +421,33 @@ export default function QuizRunner({
                 {t("violationWarning")}
               </p>
             </div>
+          </div>
+        </Card>
+      )}
+
+      {/* Save / submit problems */}
+      {(saveStatus === "error" || saveError) && !submitting && (
+        <Card className="p-3 border-amber-300 bg-amber-50 dark:bg-amber-950/40">
+          <div className="flex items-center gap-2 text-sm text-amber-800 dark:text-amber-200">
+            <CloudOff className="w-4 h-4 shrink-0" />
+            <span className="flex-1">{saveError ?? t("saveError")}</span>
+            <Button size="sm" variant="secondary" onClick={() => void flushAll()}>
+              {t("retrySave")}
+            </Button>
+          </div>
+        </Card>
+      )}
+      {timeLeft === 0 && submitting && (
+        <Card className="p-3 text-sm font-medium">{t("timeUp")}</Card>
+      )}
+      {submitError && (
+        <Card className="p-3 border-red-200 bg-red-50 dark:bg-red-950/40">
+          <div className="flex items-center gap-2 text-sm text-red-800 dark:text-red-200">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span className="flex-1">{submitError}</span>
+            <Button size="sm" variant="secondary" onClick={() => void finalize(timeLeft === 0)}>
+              {t("retrySubmit")}
+            </Button>
           </div>
         </Card>
       )}
@@ -260,17 +491,9 @@ export default function QuizRunner({
               placeholder={t("essayPlaceholder")}
               rows={8}
               value={essayAnswers[current.id] ?? ""}
-              onChange={(e) => {
-                const text = e.target.value;
-                setEssayAnswers((prev) => ({ ...prev, [current.id]: text }));
-              }}
-              onBlur={() =>
-                saveEssayAnswerAction(
-                  attemptId,
-                  current.id,
-                  essayAnswers[current.id] ?? "",
-                )
-              }
+              onChange={(e) => changeEssay(current.id, e.target.value)}
+              onBlur={() => saveEssayNow(current.id)}
+              disabled={submitting}
             />
 
             {/* Word counter */}
@@ -321,6 +544,25 @@ export default function QuizRunner({
         )}
       </Card>
 
+      {/* In-page confirmation (a native confirm() would blur the window = a strike) */}
+      {confirmOpen && !submitting && (
+        <Card className="p-4 space-y-3 border-brand">
+          <p className="text-sm font-medium">
+            {unanswered > 0
+              ? t("submitConfirmUnanswered", { count: unanswered })
+              : t("submitConfirmAnswered")}
+          </p>
+          <div className="flex gap-2">
+            <Button variant="secondary" className="flex-1" onClick={() => setConfirmOpen(false)}>
+              {t("cancel")}
+            </Button>
+            <Button variant="success" className="flex-1" onClick={() => void finalize(false)}>
+              {t("confirmSubmit")}
+            </Button>
+          </div>
+        </Card>
+      )}
+
       {/* Prev / Next */}
       <div className="flex gap-2">
         <Button
@@ -343,7 +585,7 @@ export default function QuizRunner({
         ) : (
           <Button
             variant="success"
-            onClick={handleManualSubmit}
+            onClick={() => setConfirmOpen(true)}
             disabled={submitting}
             loading={submitting}
             className="flex-1"

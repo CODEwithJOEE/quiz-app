@@ -16,15 +16,7 @@ import {
 import { resetStudentPassword } from "@/src/app/[locale]/(dashboard)/students/actions";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
-
-function generatePassword() {
-  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
-  let pw = "";
-  for (let i = 0; i < 10; i++) {
-    pw += chars[Math.floor(Math.random() * chars.length)];
-  }
-  return pw;
-}
+import { generatePassword } from "@/lib/password";
 
 export default function ResetPasswordModal({
   studentId,
@@ -54,7 +46,7 @@ export default function ResetPasswordModal({
   }
 
   function handleGenerate() {
-    setPassword(generatePassword());
+    setPassword(generatePassword(10));
     setShowPw(true);
     setError(null);
     setCopied(false);

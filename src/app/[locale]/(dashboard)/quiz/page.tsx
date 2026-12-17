@@ -10,7 +10,7 @@ import {
   Hourglass,
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/server";
-import { getCurrentProfile } from "@/lib/auth";
+import { getCachedProfile } from "@/lib/auth";
 import { Badge } from "@/components/ui/Badge";
 import { EmptyState } from "@/components/ui/EmptyState";
 import QuizStatusBadge from "@/components/QuizStatusBadge";
@@ -25,7 +25,7 @@ export default async function QuizListPage({
   setRequestLocale(locale);
   const t = await getTranslations("QuizList");
 
-  const me = await getCurrentProfile();
+  const me = await getCachedProfile();
   if (!me) {
     redirect({ href: "/login", locale });
     return null;

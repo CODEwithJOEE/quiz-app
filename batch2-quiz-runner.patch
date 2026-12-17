@@ -1,0 +1,1401 @@
+diff --git a/lib/quiz/useAntiCheat.ts b/lib/quiz/useAntiCheat.ts
+index d2c4cd9..0b62bd2 100644
+--- a/lib/quiz/useAntiCheat.ts
++++ b/lib/quiz/useAntiCheat.ts
+@@ -14,6 +14,8 @@ type ViolationType =
+ 
+ type Options = {
+   maxStrikes?: number;
++  /** strikes already recorded for this attempt (e.g. before a refresh) */
++  initialStrikes?: number;
+   enabled: boolean;
+   onViolation: (type: ViolationType, count: number) => void;
+   onMaxStrikes: (type: ViolationType, count: number) => void;
+@@ -21,11 +23,12 @@ type Options = {
+ 
+ export function useAntiCheat({
+   maxStrikes = 3,
++  initialStrikes = 0,
+   enabled,
+   onViolation,
+   onMaxStrikes,
+ }: Options) {
+-  const strikesRef = useRef(0);
++  const strikesRef = useRef(initialStrikes);
+   const lastEventRef = useRef<number>(0);
+   const [warning, setWarning] = useState<{
+     type: ViolationType;
+diff --git a/messages/en.json b/messages/en.json
+index 8ffe753..a5c1d48 100644
+--- a/messages/en.json
++++ b/messages/en.json
+@@ -121,7 +121,6 @@
+     "decline": "Decline",
+     "accept": "Accept"
+   },
+-
+   "Rooms": {
+     "myRooms": "My Rooms",
+     "roomCount": "{count, plural, =0 {No rooms} =1 {1 room} other {# rooms}}",
+@@ -144,7 +143,6 @@
+     "creating": "Creating...",
+     "backToRooms": "Back to rooms"
+   },
+-
+   "RoomDetail": {
+     "quizzes": "Quizzes",
+     "availableQuizzes": "Available Quizzes",
+@@ -163,7 +161,6 @@
+     "available": "Available",
+     "pendingCount": "Pending"
+   },
+-
+   "InvitePanel": {
+     "title": "Invite Students",
+     "myStudents": "My Students ({count})",
+@@ -186,7 +183,6 @@
+     "selectAll": "Select all ({count})",
+     "deselectAll": "Deselect all"
+   },
+-
+   "RoomEdit": {
+     "edit": "Edit",
+     "title": "Edit Room",
+@@ -201,7 +197,6 @@
+     "saveChanges": "Save Changes",
+     "nameRequired": "Room name is required"
+   },
+-
+   "DeleteRoom": {
+     "button": "Delete Room",
+     "title": "Delete this room?",
+@@ -210,7 +205,6 @@
+     "deleting": "Deleting...",
+     "confirm": "Yes, Delete"
+   },
+-
+   "RemoveStudent": {
+     "title": "Remove Student",
+     "success": "Removed from room",
+@@ -231,7 +225,6 @@
+     "removingN": "Removing...",
+     "removedN": "Removed {count} student(s)"
+   },
+-
+   "Classmates": {
+     "title": "Classmates",
+     "searchPlaceholder": "Search classmate...",
+@@ -240,7 +233,6 @@
+     "noMatch": "No matches",
+     "noMatchDesc": "Try resetting the search."
+   },
+-
+   "QuizCreate": {
+     "title": "Create New Quiz",
+     "subtitle": "Fill in the details below",
+@@ -272,13 +264,11 @@
+     "statusInProgress": "In Progress",
+     "statusAvailable": "Available"
+   },
+-
+   "QuizStatus": {
+     "published": "Published",
+     "closed": "Closed",
+     "draft": "Draft"
+   },
+-
+   "QuizEditor": {
+     "questions": "Questions",
+     "totalPoints": "Total Points",
+@@ -317,7 +307,6 @@
+     "errorMinOptions": "At least 2 options required.",
+     "backToRoom": "Back to room"
+   },
+-
+   "QuizStudentView": {
+     "questions": "Questions",
+     "timeLimit": "Time Limit",
+@@ -330,7 +319,6 @@
+     "starting": "Starting...",
+     "startQuiz": "Start Quiz"
+   },
+-
+   "QuizRunner": {
+     "questionOf": "Q{current} / {total}",
+     "answered": "{count} answered",
+@@ -350,9 +338,19 @@
+     "antiCheatWarning": "🚫 Do not switch tabs, minimize, or exit fullscreen.",
+     "submitConfirmAnswered": "Submit your quiz?",
+     "submitConfirmUnanswered": "You still have {count} unanswered question(s). Submit anyway?",
+-    "noQuestions": "No questions."
++    "noQuestions": "No questions.",
++    "saving": "Saving…",
++    "saved": "Saved",
++    "saveError": "Not saved — check your connection.",
++    "retrySave": "Retry",
++    "confirmSubmit": "Yes, submit",
++    "cancel": "Cancel",
++    "saveFailedSubmit": "Some answers could not be saved. Check your connection and try again.",
++    "submitFailed": "We couldn't submit your quiz. Check your connection and tap Submit again.",
++    "retrySubmit": "Try again",
++    "timeUp": "Time is up — submitting your answers…",
++    "resumedWarning": "You already have {count} violation(s) on this quiz."
+   },
+-
+   "QuizPage": {
+     "loadError": "Could not load quiz",
+     "loadErrorDesc": "Your teacher may have deleted it. Contact them for clarification.",
+@@ -374,7 +372,6 @@
+     "allAttempts": "All Attempts",
+     "notOwner": "You are not the owner of this quiz."
+   },
+-
+   "AttemptsList": {
+     "searchPlaceholder": "Search student name or email...",
+     "filter": "Filter",
+@@ -405,7 +402,6 @@
+     "bulkTerminateConfirm": "Terminate {count} in-progress attempt(s)?\n\nScore will be zeroed and students can no longer submit.",
+     "clearSelection": "Clear selection"
+   },
+-
+   "AttemptRow": {
+     "submitted": "Submitted",
+     "terminated": "Terminated",
+@@ -430,7 +426,6 @@
+     "saveScore": "Save Score",
+     "invalidScore": "Invalid score"
+   },
+-
+   "GradeForm": {
+     "currentScore": "Current Score",
+     "mcq": "MCQ:",
+@@ -449,7 +444,6 @@
+     "saving": "Saving...",
+     "saveGrade": "Save Grade"
+   },
+-
+   "GradePage": {
+     "notOwner": "You are not the owner of this attempt.",
+     "backToAttempts": "Back to attempts",
+@@ -458,7 +452,6 @@
+     "pending": "Pending",
+     "auto": "Auto"
+   },
+-
+   "Result": {
+     "pendingGrading": "Pending Grading",
+     "pendingGradingDesc": "Your teacher needs to grade essay questions.",
+@@ -486,7 +479,6 @@
+     "back": "Back",
+     "goToRoom": "Go to Room"
+   },
+-
+   "ExcelImport": {
+     "title": "Import from Excel / CSV",
+     "subtitle": "Bulk-add questions in one shot",
+@@ -507,7 +499,6 @@
+     "subtitle": "{active} active",
+     "subtitleWithPending": "{active} active • {pending} pending deletion"
+   },
+-
+   "StudentsList": {
+     "pendingDeletionTitle": "Pending Deletion",
+     "pendingDeletionDesc": "Accounts scheduled for permanent deletion. Restore within 7 days.",
+@@ -524,7 +515,6 @@
+     "noMatch": "No matches",
+     "noMatchDesc": "Try resetting the search or filter."
+   },
+-
+   "DeleteStudent": {
+     "buttonLabel": "Delete",
+     "title": "Delete Student",
+@@ -541,7 +531,6 @@
+     "deleting": "Deleting...",
+     "delete": "Delete"
+   },
+-
+   "PendingDeletion": {
+     "restore": "Restore",
+     "deletesTomorrow": "Deletes tomorrow!",
+@@ -551,7 +540,6 @@
+     "cancel": "Cancel",
+     "restoring": "Restoring..."
+   },
+-
+   "BulkImport": {
+     "buttonLabel": "Bulk Import",
+     "title": "Bulk Import Students",
+@@ -587,7 +575,6 @@
+     "printHint": "Give the password to each student. Remind them to change it after logging in.",
+     "failedRowsPrint": "Failed rows (not created):"
+   },
+-
+   "History": {
+     "title": "My Quiz History",
+     "subtitle": "All quizzes you have taken",
+@@ -596,7 +583,6 @@
+     "bestScore": "Best Score",
+     "terminated": "Terminated"
+   },
+-
+   "HistoryList": {
+     "searchPlaceholder": "Search quiz or room...",
+     "filter": "Filter",
+@@ -619,7 +605,6 @@
+     "statusSubmitted": "Submitted",
+     "statusTerminated": "Terminated"
+   },
+-
+   "ResetPassword": {
+     "buttonLabel": "Reset Password",
+     "title": "Reset Password",
+@@ -671,20 +656,17 @@
+     "notAccessible": "You don't have access to this guide.",
+     "helpfulFooter": "Was this helpful? If you have questions, contact IT support."
+   },
+-
+   "HelpRoles": {
+     "super_admin": "Super Admin",
+     "teacher": "Teacher",
+     "student": "Student"
+   },
+-
+   "PendingPhotos": {
+     "title": "Pending Photos",
+     "subtitle": "Review student profile photos",
+     "noPhotos": "No pending photos",
+     "noPhotosDesc": "No students have uploaded photos yet."
+   },
+-
+   "PendingPhotoCard": {
+     "uploaded": "Uploaded",
+     "recently": "recently",
+@@ -726,7 +708,6 @@
+     "manageUsers": "Manage Users",
+     "manageUsersDesc": "Create, edit, and manage accounts"
+   },
+-
+   "AdminUsers": {
+     "title": "User Management",
+     "subtitle": "Manage teachers and students",
+@@ -735,7 +716,6 @@
+     "students": "Students",
+     "back": "Back"
+   },
+-
+   "UsersList": {
+     "searchPlaceholder": "Search by name or email...",
+     "filter": "Filter",
+@@ -751,7 +731,6 @@
+     "noMatch": "No matches",
+     "noMatchDesc": "Try resetting the search or filter."
+   },
+-
+   "UserRow": {
+     "admin": "Admin",
+     "teacher": "Teacher",
+diff --git a/messages/tl.json b/messages/tl.json
+index 02a9f96..9d54dd6 100644
+--- a/messages/tl.json
++++ b/messages/tl.json
+@@ -58,7 +58,6 @@
+     "english": "Ingles",
+     "tagalog": "Tagalog"
+   },
+-
+   "Theme": {
+     "light": "Maliwanag",
+     "dark": "Madilim",
+@@ -122,7 +121,6 @@
+     "decline": "Tanggihan",
+     "accept": "Tanggapin"
+   },
+-
+   "Rooms": {
+     "myRooms": "Aking mga Silid",
+     "roomCount": "{count, plural, =0 {Walang silid} =1 {1 silid} other {# silid}}",
+@@ -145,7 +143,6 @@
+     "creating": "Gumagawa...",
+     "backToRooms": "Bumalik sa mga silid"
+   },
+-
+   "RoomDetail": {
+     "quizzes": "Mga Pagsusulit",
+     "availableQuizzes": "Mga Available na Pagsusulit",
+@@ -164,7 +161,6 @@
+     "available": "Available",
+     "pendingCount": "Naghihintay"
+   },
+-
+   "InvitePanel": {
+     "title": "Mag-imbita ng Estudyante",
+     "myStudents": "Aking mga Estudyante ({count})",
+@@ -187,7 +183,6 @@
+     "selectAll": "Piliin lahat ({count})",
+     "deselectAll": "I-deselect lahat"
+   },
+-
+   "RoomEdit": {
+     "edit": "I-edit",
+     "title": "I-edit ang Silid",
+@@ -202,7 +197,6 @@
+     "saveChanges": "I-save ang mga Pagbabago",
+     "nameRequired": "Kailangan ang pangalan ng silid"
+   },
+-
+   "DeleteRoom": {
+     "button": "Burahin ang Silid",
+     "title": "Burahin ang silid na ito?",
+@@ -211,7 +205,6 @@
+     "deleting": "Binubura...",
+     "confirm": "Oo, Burahin"
+   },
+-
+   "RemoveStudent": {
+     "title": "Alisin ang Estudyante",
+     "success": "Inalis sa silid",
+@@ -232,7 +225,6 @@
+     "removingN": "Inaalis...",
+     "removedN": "Inalis ang {count} estudyante"
+   },
+-
+   "Classmates": {
+     "title": "Mga Kaklase",
+     "searchPlaceholder": "Maghanap ng kaklase...",
+@@ -241,7 +233,6 @@
+     "noMatch": "Walang tumutugma",
+     "noMatchDesc": "Subukan i-reset ang search."
+   },
+-
+   "QuizCreate": {
+     "title": "Gumawa ng Bagong Pagsusulit",
+     "subtitle": "Punan ang mga detalye sa ibaba",
+@@ -273,13 +264,11 @@
+     "statusInProgress": "Isinasagawa",
+     "statusAvailable": "Available"
+   },
+-
+   "QuizStatus": {
+     "published": "Nai-publish",
+     "closed": "Sarado",
+     "draft": "Draft"
+   },
+-
+   "QuizEditor": {
+     "questions": "Mga Tanong",
+     "totalPoints": "Kabuuang Puntos",
+@@ -318,7 +307,6 @@
+     "errorMinOptions": "Kailangan at least 2 pagpipilian.",
+     "backToRoom": "Bumalik sa silid"
+   },
+-
+   "QuizStudentView": {
+     "questions": "Mga Tanong",
+     "timeLimit": "Limitasyon sa Oras",
+@@ -331,7 +319,6 @@
+     "starting": "Nagsisimula...",
+     "startQuiz": "Simulan ang Pagsusulit"
+   },
+-
+   "QuizRunner": {
+     "questionOf": "T{current} / {total}",
+     "answered": "{count} nasagot",
+@@ -351,9 +338,19 @@
+     "antiCheatWarning": "🚫 Huwag lumipat ng tab, mag-minimize, o lumabas ng fullscreen.",
+     "submitConfirmAnswered": "Isumite na ang pagsusulit mo?",
+     "submitConfirmUnanswered": "May {count} pang unanswered na tanong. Isumite pa rin?",
+-    "noQuestions": "Walang mga tanong."
++    "noQuestions": "Walang mga tanong.",
++    "saving": "Sine-save…",
++    "saved": "Na-save",
++    "saveError": "Hindi na-save — i-check ang internet mo.",
++    "retrySave": "Subukan ulit",
++    "confirmSubmit": "Oo, isumite",
++    "cancel": "Kanselahin",
++    "saveFailedSubmit": "May mga sagot na hindi na-save. I-check ang internet mo at subukan ulit.",
++    "submitFailed": "Hindi na-submit ang quiz mo. I-check ang internet mo at pindutin ulit ang Submit.",
++    "retrySubmit": "Subukan ulit",
++    "timeUp": "Tapos na ang oras — sinusumite ang mga sagot mo…",
++    "resumedWarning": "May {count} ka nang paglabag sa quiz na ito."
+   },
+-
+   "QuizPage": {
+     "loadError": "Hindi ma-load ang pagsusulit",
+     "loadErrorDesc": "Baka na-delete na ito ng teacher mo. Kontakin siya para sa clarification.",
+@@ -375,7 +372,6 @@
+     "allAttempts": "Lahat ng Attempts",
+     "notOwner": "Hindi ka owner ng pagsusulit na ito."
+   },
+-
+   "AttemptsList": {
+     "searchPlaceholder": "Maghanap ng pangalan o email ng estudyante...",
+     "filter": "Filter",
+@@ -406,7 +402,6 @@
+     "bulkTerminateConfirm": "I-terminate ang {count} in-progress attempt(s)?\n\nMag-zero ang score at hindi na makakapag-submit ang mga estudyante.",
+     "clearSelection": "I-clear ang seleksyon"
+   },
+-
+   "AttemptRow": {
+     "submitted": "Nasumite",
+     "terminated": "Tinapos",
+@@ -431,7 +426,6 @@
+     "saveScore": "I-save ang Score",
+     "invalidScore": "Hindi valid ang score"
+   },
+-
+   "GradeForm": {
+     "currentScore": "Kasalukuyang Score",
+     "mcq": "MCQ:",
+@@ -450,7 +444,6 @@
+     "saving": "Sine-save...",
+     "saveGrade": "I-save ang Grade"
+   },
+-
+   "GradePage": {
+     "notOwner": "Hindi ka owner ng attempt na ito.",
+     "backToAttempts": "Bumalik sa attempts",
+@@ -459,7 +452,6 @@
+     "pending": "Naghihintay",
+     "auto": "Auto"
+   },
+-
+   "Result": {
+     "pendingGrading": "Naghihintay ng Grading",
+     "pendingGradingDesc": "Kailangan i-grade ng teacher mo ang mga essay question.",
+@@ -487,7 +479,6 @@
+     "back": "Bumalik",
+     "goToRoom": "Pumunta sa Silid"
+   },
+-
+   "ExcelImport": {
+     "title": "Mag-import mula Excel / CSV",
+     "subtitle": "Maramihang tanong sa isang upload",
+@@ -508,7 +499,6 @@
+     "subtitle": "{active} aktibo",
+     "subtitleWithPending": "{active} aktibo • {pending} naka-schedule for deletion"
+   },
+-
+   "StudentsList": {
+     "pendingDeletionTitle": "Naka-schedule for Deletion",
+     "pendingDeletionDesc": "Mga account na naka-schedule para permanent delete. I-restore within 7 days.",
+@@ -525,7 +515,6 @@
+     "noMatch": "Walang tumutugma",
+     "noMatchDesc": "Subukan i-reset ang search o filter."
+   },
+-
+   "DeleteStudent": {
+     "buttonLabel": "Burahin",
+     "title": "Burahin ang Estudyante",
+@@ -542,7 +531,6 @@
+     "deleting": "Binubura...",
+     "delete": "Burahin"
+   },
+-
+   "PendingDeletion": {
+     "restore": "I-restore",
+     "deletesTomorrow": "Mabubura na bukas!",
+@@ -552,7 +540,6 @@
+     "cancel": "Kanselahin",
+     "restoring": "Nagre-restore..."
+   },
+-
+   "BulkImport": {
+     "buttonLabel": "Bulk Import",
+     "title": "Bulk Import ng Estudyante",
+@@ -588,7 +575,6 @@
+     "printHint": "Ibigay ang password sa bawat estudyante. Paalalahanan silang palitan ito pagkatapos mag-login.",
+     "failedRowsPrint": "Mga bigong rows (hindi nagawa):"
+   },
+-
+   "History": {
+     "title": "Aking Kasaysayan ng Pagsusulit",
+     "subtitle": "Lahat ng pagsusulit na na-take mo",
+@@ -597,7 +583,6 @@
+     "bestScore": "Pinakamataas na Score",
+     "terminated": "Tinapos"
+   },
+-
+   "HistoryList": {
+     "searchPlaceholder": "Maghanap ng quiz o silid...",
+     "filter": "Filter",
+@@ -620,7 +605,6 @@
+     "statusSubmitted": "Nasumite",
+     "statusTerminated": "Tinapos"
+   },
+-
+   "ResetPassword": {
+     "buttonLabel": "I-reset ang Password",
+     "title": "I-reset ang Password",
+@@ -672,20 +656,17 @@
+     "notAccessible": "Hindi mo accessible ang guide na ito.",
+     "helpfulFooter": "Nakatulong ba? Kung may tanong, kontakin ang IT support."
+   },
+-
+   "HelpRoles": {
+     "super_admin": "Punong Admin",
+     "teacher": "Guro",
+     "student": "Estudyante"
+   },
+-
+   "PendingPhotos": {
+     "title": "Naghihintay na Larawan",
+     "subtitle": "Suriin ang mga larawan ng estudyante",
+     "noPhotos": "Walang naghihintay na larawan",
+     "noPhotosDesc": "Wala pang estudyanteng nag-upload ng larawan."
+   },
+-
+   "PendingPhotoCard": {
+     "uploaded": "Na-upload",
+     "recently": "kani-kanina lang",
+@@ -727,7 +708,6 @@
+     "manageUsers": "Pamahalaan ang mga User",
+     "manageUsersDesc": "Gumawa, i-edit, at pamahalaan ang mga account"
+   },
+-
+   "AdminUsers": {
+     "title": "Pamamahala ng User",
+     "subtitle": "Pamahalaan ang mga guro at estudyante",
+@@ -736,7 +716,6 @@
+     "students": "Mga Estudyante",
+     "back": "Bumalik"
+   },
+-
+   "UsersList": {
+     "searchPlaceholder": "Maghanap gamit ang pangalan o email...",
+     "filter": "Filter",
+@@ -752,7 +731,6 @@
+     "noMatch": "Walang tumutugma",
+     "noMatchDesc": "Subukan i-reset ang search o filter."
+   },
+-
+   "UserRow": {
+     "admin": "Admin",
+     "teacher": "Guro",
+diff --git a/package.json b/package.json
+index 77fd2af..727036d 100644
+--- a/package.json
++++ b/package.json
+@@ -6,7 +6,8 @@
+     "dev": "next dev",
+     "build": "next build",
+     "start": "next start",
+-    "lint": "eslint"
++    "lint": "eslint",
++    "test": "vitest run"
+   },
+   "dependencies": {
+     "@supabase/ssr": "^0.12.7",
+@@ -25,13 +26,18 @@
+   },
+   "devDependencies": {
+     "@tailwindcss/postcss": "^4",
++    "@testing-library/dom": "^10.4.2",
++    "@testing-library/react": "^16.3.3",
+     "@types/node": "^20",
+     "@types/nprogress": "^0.2.3",
+     "@types/react": "^19",
+     "@types/react-dom": "^19",
++    "@vitejs/plugin-react": "^6.3.1",
+     "eslint": "^9",
+     "eslint-config-next": "16.5.1",
++    "jsdom": "^31.3.0",
+     "tailwindcss": "^4",
+-    "typescript": "^5"
++    "typescript": "^5",
++    "vitest": "^3.2.7"
+   }
+ }
+diff --git a/src/app/[locale]/(dashboard)/quiz/[quizId]/QuizRunner.test.tsx b/src/app/[locale]/(dashboard)/quiz/[quizId]/QuizRunner.test.tsx
+new file mode 100644
+index 0000000..ece01f0
+--- /dev/null
++++ b/src/app/[locale]/(dashboard)/quiz/[quizId]/QuizRunner.test.tsx
+@@ -0,0 +1,150 @@
++import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
++import { render, screen, fireEvent, act, cleanup } from "@testing-library/react";
++
++const replace = vi.fn();
++vi.mock("@/i18n/navigation", () => ({ useRouter: () => ({ replace }) }));
++vi.mock("next-intl", () => ({
++  useTranslations: () => (key: string, vals?: Record<string, unknown>) =>
++    vals ? `${key}:${JSON.stringify(vals)}` : key,
++}));
++vi.mock("@/lib/quiz/useAntiCheat", () => ({ useAntiCheat: vi.fn() }));
++
++const actions = vi.hoisted(() => ({
++  saveAnswer: vi.fn(),
++  saveEssayAnswer: vi.fn(),
++  logIntegrityEvent: vi.fn(),
++  submitAttempt: vi.fn(),
++  terminateAttempt: vi.fn(),
++}));
++vi.mock("./attempt-actions", () => actions);
++
++import QuizRunner from "./QuizRunner";
++
++const questions = [
++  { id: "q1", question_text: "2+2?", points: 5, order_index: 0, question_type: "multiple_choice" as const,
++    word_limit_min: null, word_limit_max: null, rubric: null,
++    options: [{ id: "o1", option_text: "three", order_index: 0 }, { id: "o2", option_text: "four", order_index: 1 }] },
++  { id: "q2", question_text: "Essay", points: 10, order_index: 1, question_type: "essay" as const,
++    word_limit_min: null, word_limit_max: null, rubric: null, options: [] },
++];
++const quiz = { id: "quiz1", title: "T", time_limit_minutes: 30 };
++
++function mount(over: Partial<React.ComponentProps<typeof QuizRunner>> = {}) {
++  const deadlineAt = Date.now() + 90_000;
++  return render(
++    <QuizRunner attemptId="a1" quiz={quiz} questions={questions}
++      deadlineAt={deadlineAt} initialSecondsLeft={90} {...over} />,
++  );
++}
++const flush = async (ms = 0) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); };
++
++beforeEach(() => {
++  vi.useFakeTimers();
++  replace.mockReset();
++  Object.values(actions).forEach((f) => f.mockReset());
++  actions.saveAnswer.mockResolvedValue({ ok: true });
++  actions.saveEssayAnswer.mockResolvedValue({ ok: true });
++  actions.logIntegrityEvent.mockResolvedValue({ ok: true });
++  actions.submitAttempt.mockResolvedValue({ ok: true });
++});
++afterEach(() => { cleanup(); vi.useRealTimers(); });
++
++describe("QuizRunner", () => {
++  it("timer follows the server deadline, not the full limit (refresh cannot reset it)", async () => {
++    mount();
++    await flush(0);
++    expect(screen.getByText(/01:2\d|01:30/)).toBeTruthy(); // ~1:30 left, NOT 30:00
++    expect(screen.queryByText(/30:00/)).toBeNull();
++  });
++
++  it("restores already-saved answers on resume", () => {
++    mount({ initialSelected: { q1: "o2" }, initialEssays: { q2: "hello" } });
++    expect(screen.getByText(/"count":2/)).toBeTruthy(); // 2 answered
++  });
++
++  it("shows a warning banner when strikes were recorded before a refresh", () => {
++    mount({ initialStrikes: 2 });
++    expect(screen.getByText(/"count":2,"max":3/)).toBeTruthy();
++  });
++
++  it("saves an MCQ pick through the server action", async () => {
++    mount();
++    fireEvent.click(screen.getByText("four"));
++    await flush(0);
++    expect(actions.saveAnswer).toHaveBeenCalledWith("a1", "q1", "o2");
++  });
++
++  it("retries a failed save, then surfaces a visible error", async () => {
++    actions.saveAnswer.mockRejectedValue(new Error("offline"));
++    mount();
++    fireEvent.click(screen.getByText("four"));
++    await flush(6000); // 400 + 1200 + 3000 backoff
++    expect(actions.saveAnswer).toHaveBeenCalledTimes(4);
++    expect(screen.getAllByText("saveError").length).toBeGreaterThan(0);
++  });
++
++  it("autosaves essay text after a pause (no blur needed)", async () => {
++    mount();
++    fireEvent.click(screen.getByText("2")); // jump to question 2
++    const box = screen.getByPlaceholderText("essayPlaceholder");
++    fireEvent.change(box, { target: { value: "my essay" } });
++    await flush(1300);
++    expect(actions.saveEssayAnswer).toHaveBeenCalledWith("a1", "q2", "my essay");
++  });
++
++  it("time up: flushes the unsaved essay BEFORE submitting", async () => {
++    const order: string[] = [];
++    actions.saveEssayAnswer.mockImplementation(async () => { order.push("save"); return { ok: true }; });
++    actions.submitAttempt.mockImplementation(async () => { order.push("submit"); return { ok: true }; });
++    mount({ deadlineAt: Date.now() + 2000, initialSecondsLeft: 2 });
++    fireEvent.click(screen.getByText("2"));
++    await flush(1500);
++    // typed 0.5s before time is up: the 1.2s debounce would NOT have fired yet
++    fireEvent.change(screen.getByPlaceholderText("essayPlaceholder"), { target: { value: "last words" } });
++    await flush(1500);
++    expect(order).toEqual(["save", "submit"]);
++    expect(replace).toHaveBeenCalledWith("/quiz/quiz1/result");
++  });
++
++  it("already past the deadline on load: auto-submits exactly once", async () => {
++    mount({ deadlineAt: Date.now() - 5000, initialSecondsLeft: 0 });
++    await flush(3000);
++    expect(actions.submitAttempt).toHaveBeenCalledTimes(1);
++  });
++
++  it("manual submit is blocked while answers are unsaved", async () => {
++    actions.saveAnswer.mockRejectedValue(new Error("offline"));
++    mount();
++    fireEvent.click(screen.getByText("four"));
++    fireEvent.click(screen.getByText("2")); // go to last question
++    fireEvent.click(screen.getByText("submitQuiz"));
++    fireEvent.click(screen.getByText("confirmSubmit"));
++    await flush(8000);
++    expect(actions.submitAttempt).not.toHaveBeenCalled();
++    expect(screen.getByText("saveFailedSubmit")).toBeTruthy();
++  });
++
++  it("failed submit shows an error + retry and does NOT navigate to results", async () => {
++    actions.submitAttempt.mockResolvedValue({ error: "boom", code: "rpc_error" });
++    mount();
++    fireEvent.click(screen.getByText("2"));
++    fireEvent.click(screen.getByText("submitQuiz"));
++    fireEvent.click(screen.getByText("confirmSubmit"));
++    await flush(20_000);
++    expect(replace).not.toHaveBeenCalled();
++    expect(screen.getByText("submitFailed")).toBeTruthy();
++    actions.submitAttempt.mockResolvedValue({ ok: true });
++    fireEvent.click(screen.getByText("retrySubmit"));
++    await flush(10);
++    expect(replace).toHaveBeenCalledWith("/quiz/quiz1/result");
++  });
++
++  it("server says time_up: stops retrying and finalizes", async () => {
++    actions.saveAnswer.mockResolvedValue({ error: "Tapos na ang oras.", code: "time_up" });
++    mount();
++    fireEvent.click(screen.getByText("four"));
++    await flush(500);
++    expect(actions.saveAnswer).toHaveBeenCalledTimes(1); // no retry storm
++    expect(actions.submitAttempt).toHaveBeenCalled();
++  });
++});
+diff --git a/src/app/[locale]/(dashboard)/quiz/[quizId]/QuizRunner.tsx b/src/app/[locale]/(dashboard)/quiz/[quizId]/QuizRunner.tsx
+index 9936636..1586118 100644
+--- a/src/app/[locale]/(dashboard)/quiz/[quizId]/QuizRunner.tsx
++++ b/src/app/[locale]/(dashboard)/quiz/[quizId]/QuizRunner.tsx
+@@ -9,6 +9,7 @@ import {
+   AlertTriangle,
+   Clock,
+   Send,
++  CloudOff,
+ } from "lucide-react";
+ import { useAntiCheat } from "@/lib/quiz/useAntiCheat";
+ import {
+@@ -37,8 +38,26 @@ type Question = {
+   rubric: string | null;
+   options: Option[];
+ };
++type SaveResult = { error?: string; code?: string } | undefined;
++type SaveStatus = "idle" | "saving" | "saved" | "error";
+ 
+ const MAX_STRIKES = 3;
++const ESSAY_DEBOUNCE_MS = 1200;
++const SAVE_RETRY_DELAYS = [400, 1200, 3000];
++// Server said "stop": retrying will never help.
++const TERMINAL_CODES = new Set([
++  "time_up",
++  "closed",
++  "inactive",
++  "invalid_answer",
++  "too_long",
++  "forbidden",
++  "not_found",
++]);
++// ...and for these the attempt is effectively over -> go finalize.
++const ATTEMPT_OVER_CODES = new Set(["time_up", "closed", "inactive"]);
++
++const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+ 
+ function getWordCount(text: string): number {
+   return text
+@@ -51,26 +70,41 @@ export default function QuizRunner({
+   attemptId,
+   quiz,
+   questions,
++  deadlineAt,
++  initialSecondsLeft,
++  initialSelected = {},
++  initialEssays = {},
++  initialStrikes = 0,
+ }: {
+   attemptId: string;
+   quiz: { id: string; title: string; time_limit_minutes: number | null };
+   questions: Question[];
++  /** local-clock epoch ms when time runs out (derived from server started_at) */
++  deadlineAt: number | null;
++  initialSecondsLeft: number | null;
++  initialSelected?: Record<string, string>;
++  initialEssays?: Record<string, string>;
++  initialStrikes?: number;
+ }) {
+   const router = useRouter();
++  const t = useTranslations("QuizRunner");
+   const [currentIdx, setCurrentIdx] = useState(0);
+-  const [selected, setSelected] = useState<Record<string, string>>({});
+-  const [essayAnswers, setEssayAnswers] = useState<Record<string, string>>({});
++  const [selected, setSelected] = useState<Record<string, string>>(initialSelected);
++  const [essayAnswers, setEssayAnswers] = useState<Record<string, string>>(initialEssays);
+   const [submitting, setSubmitting] = useState(false);
+-  const [warning, setWarning] = useState<{
+-    type: string;
+-    count: number;
+-  } | null>(null);
+-
+-  const t = useTranslations("QuizRunner");
+-  const [timeLeft, setTimeLeft] = useState<number | null>(
+-    quiz.time_limit_minutes ? quiz.time_limit_minutes * 60 : null,
++  const [terminated, setTerminated] = useState(false);
++  const [confirmOpen, setConfirmOpen] = useState(false);
++  const [submitError, setSubmitError] = useState<string | null>(null);
++  const [saveStatus, setSaveStatus] = useState<SaveStatus>("idle");
++  const [saveError, setSaveError] = useState<string | null>(null);
++  const [warning, setWarning] = useState<{ type: string; count: number } | null>(
++    initialStrikes > 0 ? { type: "resume", count: initialStrikes } : null,
+   );
++  const [timeLeft, setTimeLeft] = useState<number | null>(initialSecondsLeft);
++
+   const terminatedRef = useRef(false);
++  const finishingRef = useRef(false);
++  const autoSubmitTriedRef = useRef(false);
+ 
+   const current = questions[currentIdx];
+ 
+@@ -79,11 +113,151 @@ export default function QuizRunner({
+     Object.keys(selected).length +
+     Object.values(essayAnswers).filter((a) => a.trim().length > 0).length;
+ 
++  // ---------- Saving (autosave + retry + visible status) ----------
++  // key -> operation not yet confirmed by the server
++  const pending = useRef(
++    new Map<string, { fn: () => Promise<SaveResult>; failed: boolean }>(),
++  );
++  const versions = useRef<Record<string, number>>({});
++  const inflight = useRef(new Set<Promise<unknown>>());
++  const essayTimers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
++  const dirtyEssays = useRef<Record<string, string>>({});
++
++  const syncStatus = useCallback(() => {
++    const ops = [...pending.current.values()];
++    setSaveStatus(
++      ops.length === 0 ? "saved" : ops.some((o) => o.failed) ? "error" : "saving",
++    );
++  }, []);
++
++  const finalizeRef = useRef<(auto: boolean) => Promise<void>>(async () => {});
++
++  const persist = useCallback(
++    (key: string, fn: () => Promise<SaveResult>) => {
++      const version = (versions.current[key] ?? 0) + 1;
++      versions.current[key] = version;
++      pending.current.set(key, { fn, failed: false });
++      syncStatus();
++
++      const run = (async () => {
++        let ok = false;
++        for (let i = 0; i <= SAVE_RETRY_DELAYS.length; i++) {
++          if (versions.current[key] !== version) return true; // superseded
++          try {
++            const res = await fn();
++            if (!res?.error) {
++              ok = true;
++              break;
++            }
++            if (res.code && TERMINAL_CODES.has(res.code)) {
++              setSaveError(res.error ?? null);
++              if (ATTEMPT_OVER_CODES.has(res.code)) void finalizeRef.current(true);
++              break;
++            }
++          } catch {
++            /* network error -> retry */
++          }
++          if (i < SAVE_RETRY_DELAYS.length) await sleep(SAVE_RETRY_DELAYS[i]);
++        }
++        if (versions.current[key] !== version) return true;
++        if (ok) {
++          pending.current.delete(key);
++          setSaveError(null);
++        } else {
++          pending.current.set(key, { fn, failed: true });
++        }
++        syncStatus();
++        return ok;
++      })();
++
++      inflight.current.add(run);
++      void run.finally(() => inflight.current.delete(run));
++      return run;
++    },
++    [syncStatus],
++  );
++
++  const saveEssayNow = useCallback(
++    (qid: string) => {
++      const timer = essayTimers.current[qid];
++      if (timer) {
++        clearTimeout(timer);
++        delete essayTimers.current[qid];
++      }
++      const text = dirtyEssays.current[qid];
++      if (text === undefined) return;
++      void persist(`e:${qid}`, () => saveEssayAnswerAction(attemptId, qid, text)).then(
++        (ok) => {
++          if (ok && dirtyEssays.current[qid] === text) delete dirtyEssays.current[qid];
++        },
++      );
++    },
++    [attemptId, persist],
++  );
++
++  /** Push every pending/failed save and wait. Returns true if all confirmed. */
++  const flushAll = useCallback(async (): Promise<boolean> => {
++    Object.keys(dirtyEssays.current).forEach((qid) => saveEssayNow(qid));
++    for (const [key, op] of [...pending.current.entries()]) {
++      if (op.failed) void persist(key, op.fn);
++    }
++    while (inflight.current.size > 0) {
++      await Promise.allSettled([...inflight.current]);
++    }
++    return pending.current.size === 0;
++  }, [persist, saveEssayNow]);
++
++  // ---------- Finish (submit) ----------
++  const finalize = useCallback(
++    async (auto: boolean) => {
++      if (finishingRef.current || terminatedRef.current) return;
++      finishingRef.current = true;
++      setSubmitting(true);
++      setSubmitError(null);
++      setConfirmOpen(false);
++
++      const saved = await flushAll();
++      if (!saved && !auto) {
++        // Do not let a student submit while answers are not on the server.
++        finishingRef.current = false;
++        setSubmitting(false);
++        setSubmitError(t("saveFailedSubmit"));
++        return;
++      }
++
++      for (let i = 0; i < 5; i++) {
++        try {
++          const res = await submitAttempt(attemptId, "submitted");
++          if (!res?.error) {
++            router.replace(`/quiz/${quiz.id}/result`);
++            return;
++          }
++          if (res.code === "not_found" || res.code === "forbidden") break;
++        } catch {
++          /* retry */
++        }
++        await sleep(1000 * (i + 1));
++      }
++      finishingRef.current = false;
++      setSubmitting(false);
++      setSubmitError(t("submitFailed"));
++    },
++    [attemptId, quiz.id, router, flushAll, t],
++  );
++
++  useEffect(() => {
++    finalizeRef.current = finalize;
++  }, [finalize]);
++
+   // ---------- Anti-cheat ----------
+   const handleViolation = useCallback(
+     async (type: string, count: number) => {
+-      await logIntegrityEvent(attemptId, type, { count });
+       setWarning({ type, count });
++      try {
++        await logIntegrityEvent(attemptId, type, { count });
++      } catch {
++        /* offline: the warning still shows */
++      }
+     },
+     [attemptId],
+   );
+@@ -92,61 +266,81 @@ export default function QuizRunner({
+     async (type: string, count: number) => {
+       if (terminatedRef.current) return;
+       terminatedRef.current = true;
++      setTerminated(true);
+ 
+-      await logIntegrityEvent(attemptId, "MAX_STRIKES_REACHED", {
+-        type,
+-        count,
+-      });
+-      await terminateAttempt(attemptId, `max_strikes:${type}`);
+-
++      try {
++        await logIntegrityEvent(attemptId, "MAX_STRIKES_REACHED", { type, count });
++      } catch {
++        /* ignore */
++      }
++      for (let i = 0; i < 3; i++) {
++        try {
++          const res = await terminateAttempt(attemptId, `max_strikes:${type}`);
++          if (!res?.error) break;
++        } catch {
++          /* retry */
++        }
++        await sleep(800 * (i + 1));
++      }
+       router.replace(`/quiz/${quiz.id}/result`);
+     },
+     [attemptId, quiz.id, router],
+   );
+ 
+   useAntiCheat({
+-    enabled: !submitting && !terminatedRef.current,
++    enabled: !submitting && !terminated,
+     maxStrikes: MAX_STRIKES,
++    initialStrikes,
+     onViolation: handleViolation,
+     onMaxStrikes: handleMaxStrikes,
+   });
+ 
+-  // ---------- Timer ----------
++  // Strikes recorded before a refresh already hit the limit
+   useEffect(() => {
+-    if (timeLeft === null) return;
+-    if (timeLeft <= 0) {
+-      handleAutoSubmit();
+-      return;
+-    }
+-    const t = setTimeout(
+-      () => setTimeLeft((s) => (s === null ? null : s - 1)),
+-      1000,
+-    );
+-    return () => clearTimeout(t);
++    if (initialStrikes >= MAX_STRIKES) void handleMaxStrikes("resume", initialStrikes);
+     // eslint-disable-next-line react-hooks/exhaustive-deps
+-  }, [timeLeft]);
++  }, []);
+ 
+-  async function pickOption(optionId: string) {
+-    if (!current) return;
+-    setSelected((prev) => ({ ...prev, [current.id]: optionId }));
+-    await saveAnswer(attemptId, current.id, optionId);
+-  }
++  // ---------- Timer (derived from the server deadline, not a counter) ----------
++  useEffect(() => {
++    if (deadlineAt === null) return;
++    const tick = () => {
++      const left = Math.max(0, Math.ceil((deadlineAt - Date.now()) / 1000));
++      setTimeLeft(left);
++      // auto-submit once; the Retry button handles a failed attempt
++      if (left === 0 && !autoSubmitTriedRef.current) {
++        autoSubmitTriedRef.current = true;
++        void finalizeRef.current(true);
++      }
++    };
++    tick();
++    const id = setInterval(tick, 500);
++    document.addEventListener("visibilitychange", tick);
++    return () => {
++      clearInterval(id);
++      document.removeEventListener("visibilitychange", tick);
++    };
++  }, [deadlineAt]);
+ 
+-  async function handleAutoSubmit() {
+-    if (submitting || terminatedRef.current) return;
+-    setSubmitting(true);
+-    await submitAttempt(attemptId, "submitted");
+-    router.replace(`/quiz/${quiz.id}/result`);
++  useEffect(() => {
++    const timers = essayTimers.current;
++    return () => Object.values(timers).forEach(clearTimeout);
++  }, []);
++
++  // ---------- Handlers ----------
++  function pickOption(optionId: string) {
++    if (!current || submitting) return;
++    const qid = current.id;
++    setSelected((prev) => ({ ...prev, [qid]: optionId }));
++    void persist(`m:${qid}`, () => saveAnswer(attemptId, qid, optionId));
+   }
+ 
+-  async function handleManualSubmit() {
+-    const unanswered = questions.length - answeredCount;
+-    const msg =
+-      unanswered > 0
+-        ? t("submitConfirmUnanswered", { count: unanswered })
+-        : t("submitConfirmAnswered");
+-    if (!confirm(msg)) return;
+-    await handleAutoSubmit();
++  function changeEssay(qid: string, text: string) {
++    if (submitting) return;
++    setEssayAnswers((prev) => ({ ...prev, [qid]: text }));
++    dirtyEssays.current[qid] = text;
++    clearTimeout(essayTimers.current[qid]);
++    essayTimers.current[qid] = setTimeout(() => saveEssayNow(qid), ESSAY_DEBOUNCE_MS);
+   }
+ 
+   if (!current) {
+@@ -158,6 +352,7 @@ export default function QuizRunner({
+   const progressPercent = (answeredCount / questions.length) * 100;
+ 
+   const timerUrgent = timeLeft !== null && timeLeft < 60;
++  const unanswered = questions.length - answeredCount;
+   const mm =
+     timeLeft !== null
+       ? String(Math.floor(timeLeft / 60)).padStart(2, "0")
+@@ -180,6 +375,14 @@ export default function QuizRunner({
+               <span className="text-xs text-muted-foreground">
+                 {t("answered", { count: answeredCount })}
+               </span>
++              {saveStatus === "saving" && (
++                <span className="text-[11px] text-muted-foreground">{t("saving")}</span>
++              )}
++              {saveStatus === "saved" && (
++                <span className="text-[11px] text-green-600 dark:text-green-400">
++                  ✓ {t("saved")}
++                </span>
++              )}
+             </div>
+             {timeLeft !== null && (
+               <div
+@@ -221,6 +424,33 @@ export default function QuizRunner({
+         </Card>
+       )}
+ 
++      {/* Save / submit problems */}
++      {(saveStatus === "error" || saveError) && !submitting && (
++        <Card className="p-3 border-amber-300 bg-amber-50 dark:bg-amber-950/40">
++          <div className="flex items-center gap-2 text-sm text-amber-800 dark:text-amber-200">
++            <CloudOff className="w-4 h-4 shrink-0" />
++            <span className="flex-1">{saveError ?? t("saveError")}</span>
++            <Button size="sm" variant="secondary" onClick={() => void flushAll()}>
++              {t("retrySave")}
++            </Button>
++          </div>
++        </Card>
++      )}
++      {timeLeft === 0 && submitting && (
++        <Card className="p-3 text-sm font-medium">{t("timeUp")}</Card>
++      )}
++      {submitError && (
++        <Card className="p-3 border-red-200 bg-red-50 dark:bg-red-950/40">
++          <div className="flex items-center gap-2 text-sm text-red-800 dark:text-red-200">
++            <AlertTriangle className="w-4 h-4 shrink-0" />
++            <span className="flex-1">{submitError}</span>
++            <Button size="sm" variant="secondary" onClick={() => void finalize(timeLeft === 0)}>
++              {t("retrySubmit")}
++            </Button>
++          </div>
++        </Card>
++      )}
++
+       {/* Question card */}
+       <Card className="p-5 space-y-4">
+         {/* Question header */}
+@@ -260,17 +490,9 @@ export default function QuizRunner({
+               placeholder={t("essayPlaceholder")}
+               rows={8}
+               value={essayAnswers[current.id] ?? ""}
+-              onChange={(e) => {
+-                const text = e.target.value;
+-                setEssayAnswers((prev) => ({ ...prev, [current.id]: text }));
+-              }}
+-              onBlur={() =>
+-                saveEssayAnswerAction(
+-                  attemptId,
+-                  current.id,
+-                  essayAnswers[current.id] ?? "",
+-                )
+-              }
++              onChange={(e) => changeEssay(current.id, e.target.value)}
++              onBlur={() => saveEssayNow(current.id)}
++              disabled={submitting}
+             />
+ 
+             {/* Word counter */}
+@@ -321,6 +543,25 @@ export default function QuizRunner({
+         )}
+       </Card>
+ 
++      {/* In-page confirmation (a native confirm() would blur the window = a strike) */}
++      {confirmOpen && !submitting && (
++        <Card className="p-4 space-y-3 border-brand">
++          <p className="text-sm font-medium">
++            {unanswered > 0
++              ? t("submitConfirmUnanswered", { count: unanswered })
++              : t("submitConfirmAnswered")}
++          </p>
++          <div className="flex gap-2">
++            <Button variant="secondary" className="flex-1" onClick={() => setConfirmOpen(false)}>
++              {t("cancel")}
++            </Button>
++            <Button variant="success" className="flex-1" onClick={() => void finalize(false)}>
++              {t("confirmSubmit")}
++            </Button>
++          </div>
++        </Card>
++      )}
++
+       {/* Prev / Next */}
+       <div className="flex gap-2">
+         <Button
+@@ -343,7 +584,7 @@ export default function QuizRunner({
+         ) : (
+           <Button
+             variant="success"
+-            onClick={handleManualSubmit}
++            onClick={() => setConfirmOpen(true)}
+             disabled={submitting}
+             loading={submitting}
+             className="flex-1"
+diff --git a/src/app/[locale]/(dashboard)/quiz/[quizId]/QuizStudentView.tsx b/src/app/[locale]/(dashboard)/quiz/[quizId]/QuizStudentView.tsx
+index 4168279..cfdb0ab 100644
+--- a/src/app/[locale]/(dashboard)/quiz/[quizId]/QuizStudentView.tsx
++++ b/src/app/[locale]/(dashboard)/quiz/[quizId]/QuizStudentView.tsx
+@@ -11,7 +11,7 @@ import {
+   EyeOff,
+   Ban,
+ } from "lucide-react";
+-import { startAttempt } from "./attempt-actions";
++import { startAttempt, getAttemptState } from "./attempt-actions";
+ import QuizRunner from "./QuizRunner";
+ import { Button } from "@/components/ui/Button";
+ import { Card } from "@/components/ui/Card";
+@@ -22,6 +22,13 @@ export default function QuizStudentView({ quiz }: { quiz: any }) {
+   const [error, setError] = useState<string | null>(null);
+   const [attemptId, setAttemptId] = useState<string | null>(null);
+   const [reorderedQuestions, setReorderedQuestions] = useState(quiz.questions);
++  const [resume, setResume] = useState<{
++    deadlineAt: number | null;
++    initialSecondsLeft: number | null;
++    selected: Record<string, string>;
++    essays: Record<string, string>;
++    strikes: number;
++  } | null>(null);
+ 
+   async function handleStart() {
+     setLoading(true);
+@@ -65,14 +72,42 @@ export default function QuizStudentView({ quiz }: { quiz: any }) {
+       });
+     }
+ 
++    // Load what is already saved + the server clock, so a refresh can
++    // never reset the timer, answers or strikes.
++    const st = await getAttemptState(res.attemptId!);
++    if (!st || "error" in st) {
++      setError(st?.error ?? "Could not load your attempt.");
++      return;
++    }
++    const clockOffset = Date.parse(st.serverNow) - Date.now(); // server - local
++    const limit = quiz.time_limit_minutes as number | null;
++    const deadlineAt = limit
++      ? Date.parse(st.startedAt) + limit * 60_000 - clockOffset
++      : null;
++    setResume({
++      deadlineAt,
++      initialSecondsLeft:
++        deadlineAt === null
++          ? null
++          : Math.max(0, Math.ceil((deadlineAt - Date.now()) / 1000)),
++      selected: st.selected,
++      essays: st.essays,
++      strikes: st.strikes,
++    });
++
+     setReorderedQuestions(questions);
+     setAttemptId(res.attemptId!);
+   }
+ 
+-  if (attemptId) {
++  if (attemptId && resume) {
+     return (
+       <QuizRunner
+         attemptId={attemptId}
++        deadlineAt={resume.deadlineAt}
++        initialSecondsLeft={resume.initialSecondsLeft}
++        initialSelected={resume.selected}
++        initialEssays={resume.essays}
++        initialStrikes={resume.strikes}
+         quiz={{
+           id: quiz.id,
+           title: quiz.title,
+diff --git a/src/app/[locale]/(dashboard)/quiz/[quizId]/attempt-actions.ts b/src/app/[locale]/(dashboard)/quiz/[quizId]/attempt-actions.ts
+index 932597d..043b5bd 100644
+--- a/src/app/[locale]/(dashboard)/quiz/[quizId]/attempt-actions.ts
++++ b/src/app/[locale]/(dashboard)/quiz/[quizId]/attempt-actions.ts
+@@ -65,6 +65,55 @@ export async function saveAnswer(
+   });
+ }
+ 
++// =====================================================
++// LOAD saved state of an attempt (resume after refresh)
++// Gives the client what it needs to rebuild the runner:
++// answers already saved, strikes already logged, and the
++// server clock so the countdown is based on started_at.
++// =====================================================
++export async function getAttemptState(attemptId: string) {
++  const me = await getCurrentProfile();
++  if (!me || me.role !== "student") return { error: "Forbidden" };
++
++  const supabase = await createClient();
++  const { data: attempt } = await supabase
++    .from("attempts")
++    .select("id, status, started_at")
++    .eq("id", attemptId)
++    .eq("student_id", me.id)
++    .single();
++  if (!attempt) return { error: "Attempt not found" };
++
++  const [{ data: answers }, { count: strikes }] = await Promise.all([
++    supabase
++      .from("answers")
++      .select("question_id, selected_option_id, answer_text")
++      .eq("attempt_id", attemptId),
++    supabase
++      .from("integrity_events")
++      .select("id", { count: "exact", head: true })
++      .eq("attempt_id", attemptId)
++      .neq("event_type", "MAX_STRIKES_REACHED"),
++  ]);
++
++  const selected: Record<string, string> = {};
++  const essays: Record<string, string> = {};
++  for (const a of answers ?? []) {
++    if (a.selected_option_id) selected[a.question_id] = a.selected_option_id;
++    if (a.answer_text) essays[a.question_id] = a.answer_text;
++  }
++
++  return {
++    ok: true as const,
++    status: attempt.status as string,
++    startedAt: attempt.started_at as string,
++    serverNow: new Date().toISOString(),
++    selected,
++    essays,
++    strikes: strikes ?? 0,
++  };
++}
++
+ // =====================================================
+ // LOG an integrity event
+ // =====================================================
+diff --git a/tsconfig.json b/tsconfig.json
+index d73d455..2a15a80 100644
+--- a/tsconfig.json
++++ b/tsconfig.json
+@@ -27,5 +27,5 @@
+     ".next/dev/types/**/*.ts",
+     "**/*.mts"
+   ],
+-  "exclude": ["node_modules"]
++  "exclude": ["node_modules", "vitest.config.ts"]
+ }
+diff --git a/vitest.config.ts b/vitest.config.ts
+new file mode 100644
+index 0000000..a9e7df9
+--- /dev/null
++++ b/vitest.config.ts
+@@ -0,0 +1,14 @@
++import { defineConfig } from "vitest/config";
++import react from "@vitejs/plugin-react";
++import path from "node:path";
++
++export default defineConfig({
++  plugins: [react()],
++  resolve: {
++    alias: [
++      { find: /^@\/i18n\//, replacement: path.resolve(__dirname, "src/i18n") + "/" },
++      { find: /^@\//, replacement: path.resolve(__dirname, ".") + "/" },
++    ],
++  },
++  test: { environment: "jsdom", globals: true, include: ["**/*.test.{ts,tsx}"], exclude: ["node_modules/**", ".next/**"] },
++});

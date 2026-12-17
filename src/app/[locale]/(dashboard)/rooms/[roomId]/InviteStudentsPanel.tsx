@@ -3,7 +3,8 @@
 import { useState, useTransition, useMemo } from "react";
 import { useTranslations } from "next-intl";
 import { useRouter } from "@/i18n/navigation";
-import { UserPlus, Check, Search, Filter } from "lucide-react";
+import { UserPlus, Check, Search } from "lucide-react";
+import { gradeKey, inferGradeFromName, compareGradeKeys } from "@/lib/grade";
 import { inviteStudents } from "../actions";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
@@ -21,15 +22,23 @@ type Student = {
   avatar_url?: string | null;
   avatar_pending?: boolean | null;
   signedAvatarUrl?: string | null;
+  /** set when this student already declined an invitation to this room */
+  inviteStatus?: "declined";
 };
+
+const NO_GRADE = "__none__";
+const selectClass =
+  "w-full h-10 px-3 rounded-xl border border-border bg-background text-foreground text-sm focus:outline-none focus:ring-2 focus:ring-brand/40";
 
 export default function InviteStudentsPanel({
   roomId,
+  roomName,
   availableStudents,
   allStudents,
   currentUserId,
 }: {
   roomId: string;
+  roomName: string;
   availableStudents: Student[];
   allStudents: Student[];
   currentUserId: string;
@@ -42,51 +51,62 @@ export default function InviteStudentsPanel({
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [sectionFilter, setSectionFilter] = useState<string>("");
-  const [showSectionFilter, setShowSectionFilter] = useState(false);
   const [tab, setTab] = useState<"my" | "all">("my");
 
+  // A room called "Grade 10 - Archimedes" starts on Grade 10 (all its sections),
+  // so students of other levels are not mixed in by accident. The teacher can
+  // still pick another grade or "All grades".
+  const [gradeFilter, setGradeFilter] = useState<string>(() => {
+    const inferred = inferGradeFromName(roomName);
+    if (!inferred) return "";
+    const exists = [...availableStudents, ...allStudents].some(
+      (s) => gradeKey(s.grade_level) === inferred,
+    );
+    return exists ? inferred : "";
+  });
+
+  const source = tab === "my" ? availableStudents : allStudents;
+  const keyOf = (s: Student) => gradeKey(s.grade_level) || NO_GRADE;
+
+  const gradeOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const s of source) {
+      const k = keyOf(s);
+      if (!map.has(k)) map.set(k, s.grade_level?.trim() || t("noGrade"));
+    }
+    if (gradeFilter && !map.has(gradeFilter)) map.set(gradeFilter, `Grade ${gradeFilter}`);
+    return [...map.entries()].sort(([a], [b]) =>
+      a === NO_GRADE ? 1 : b === NO_GRADE ? -1 : compareGradeKeys(a, b),
+    );
+  }, [source, gradeFilter, t]);
+
+  const inGrade = useMemo(
+    () => source.filter((s) => !gradeFilter || keyOf(s) === gradeFilter),
+    [source, gradeFilter],
+  );
+
+  // Sections offered = only those that exist in the chosen grade
+  const sectionOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const s of inGrade) {
+      const label = s.section?.trim();
+      if (label && !map.has(label.toLowerCase())) map.set(label.toLowerCase(), label);
+    }
+    return [...map.values()].sort((a, b) => a.localeCompare(b));
+  }, [inGrade]);
+
   const filtered = useMemo(() => {
-    const source = tab === "my" ? availableStudents : allStudents;
-
-    return source.filter((s) => {
-      const q = search.toLowerCase();
+    const q = search.trim().toLowerCase();
+    return inGrade.filter((s) => {
       const matchesSearch =
-        !q ||
-        s.full_name.toLowerCase().includes(q) ||
-        s.email.toLowerCase().includes(q);
-
-      let matchesSection = true;
-      if (sectionFilter) {
-        const [filterGrade, filterSection] = sectionFilter
-          .split(" - ")
-          .map((p) => p.trim().toLowerCase());
-
-        const studentGrade = (s.grade_level ?? "").trim().toLowerCase();
-        const studentSection = (s.section ?? "").trim().toLowerCase();
-
-        const matchesGrade = !filterGrade || studentGrade === filterGrade;
-        const sectionMatch = !filterSection || studentSection === filterSection;
-
-        matchesSection = matchesGrade && sectionMatch;
-      }
-
+        !q || s.full_name.toLowerCase().includes(q) || s.email.toLowerCase().includes(q);
+      const matchesSection =
+        !sectionFilter || (s.section ?? "").trim().toLowerCase() === sectionFilter.toLowerCase();
       return matchesSearch && matchesSection;
     });
-  }, [availableStudents, allStudents, tab, search, sectionFilter]);
+  }, [inGrade, search, sectionFilter]);
 
-  const allSections = useMemo(() => {
-    const set = new Set<string>();
-    allStudents.forEach((s) => {
-      if (s.grade_level && s.section) {
-        set.add(`${s.grade_level} - ${s.section}`);
-      } else if (s.section) {
-        set.add(s.section);
-      } else if (s.grade_level) {
-        set.add(s.grade_level);
-      }
-    });
-    return Array.from(set).sort();
-  }, [allStudents]);
+  const hiddenByGrade = source.length - inGrade.length;
 
   function toggle(id: string) {
     setSelected((prev) =>
@@ -119,7 +139,11 @@ export default function InviteStudentsPanel({
         setError(res.error);
         return;
       }
-      setMessage(t("invited", { count: res.invited ?? 0 }));
+      setMessage(
+        (res.skipped ?? 0) > 0
+          ? t("invitedSkipped", { count: res.invited ?? 0, skipped: res.skipped ?? 0 })
+          : t("invited", { count: res.invited ?? 0 }),
+      );
       setSelected([]);
       router.refresh();
     });
@@ -175,66 +199,66 @@ export default function InviteStudentsPanel({
         </button>
       </div>
 
-      {/* Search + Filter */}
-      <div className="flex gap-2">
-        <div className="relative flex-1">
-          <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground pointer-events-none" />
-          <input
-            type="text"
-            placeholder={t("searchPlaceholder")}
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            className="w-full h-10 pl-9 pr-3 rounded-xl border border-border bg-background text-foreground text-sm focus:outline-none focus:ring-2 focus:ring-brand/40"
-          />
-        </div>
-        {allSections.length > 0 && (
-          <button
-            onClick={() => setShowSectionFilter((s) => !s)}
-            className={`h-10 px-3 rounded-xl border transition-colors flex items-center gap-1.5 text-sm font-medium shrink-0 ${
-              sectionFilter
-                ? "border-brand bg-blue-50 dark:bg-blue-950 text-brand"
-                : "border-border bg-background hover:bg-muted"
-            }`}
-          >
-            <Filter className="w-4 h-4" />
-            {sectionFilter || t("section")}
-          </button>
-        )}
+      {/* Search */}
+      <div className="relative">
+        <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground pointer-events-none" />
+        <input
+          type="text"
+          placeholder={t("searchPlaceholder")}
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          className="w-full h-10 pl-9 pr-3 rounded-xl border border-border bg-background text-foreground text-sm focus:outline-none focus:ring-2 focus:ring-brand/40"
+        />
       </div>
 
-      {/* Section filter dropdown */}
-      {showSectionFilter && allSections.length > 0 && (
-        <div className="bg-card rounded-xl border border-border p-2 space-y-1">
-          <button
-            onClick={() => {
-              setSectionFilter("");
-              setShowSectionFilter(false);
-            }}
-            className={`w-full text-left px-3 py-2 rounded-lg text-sm transition-colors ${
-              !sectionFilter
-                ? "bg-brand text-brand-foreground"
-                : "hover:bg-muted"
-            }`}
-          >
-            {t("allSections")}
-          </button>
-          {allSections.map((s) => (
-            <button
-              key={s}
-              onClick={() => {
-                setSectionFilter(s);
-                setShowSectionFilter(false);
-              }}
-              className={`w-full text-left px-3 py-2 rounded-lg text-sm transition-colors ${
-                sectionFilter === s
-                  ? "bg-brand text-brand-foreground"
-                  : "hover:bg-muted"
-              }`}
-            >
-              {s}
-            </button>
+      {/* Grade + Section */}
+      <div className="grid grid-cols-2 gap-2">
+        <select
+          aria-label={t("grade")}
+          value={gradeFilter}
+          onChange={(e) => {
+            setGradeFilter(e.target.value);
+            setSectionFilter("");
+          }}
+          className={selectClass}
+        >
+          <option value="">{t("allGrades")}</option>
+          {gradeOptions.map(([key, label]) => (
+            <option key={key} value={key}>
+              {label}
+            </option>
           ))}
-        </div>
+        </select>
+        <select
+          aria-label={t("section")}
+          value={sectionFilter}
+          onChange={(e) => setSectionFilter(e.target.value)}
+          disabled={sectionOptions.length === 0}
+          className={`${selectClass} disabled:opacity-50`}
+        >
+          <option value="">{t("allSections")}</option>
+          {sectionOptions.map((sec) => (
+            <option key={sec} value={sec}>
+              {sec}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      {hiddenByGrade > 0 && (
+        <p className="text-xs text-muted-foreground">
+          {t("otherGradesHidden", { count: hiddenByGrade })}{" "}
+          <button
+            type="button"
+            onClick={() => {
+              setGradeFilter("");
+              setSectionFilter("");
+            }}
+            className="text-brand hover:underline font-medium"
+          >
+            {t("allGrades")}
+          </button>
+        </p>
       )}
 
       {/* Toolbar */}
@@ -338,6 +362,11 @@ export default function InviteStudentsPanel({
                       {s.section && (
                         <span className="text-[10px] px-1.5 py-0.5 rounded bg-purple-100 dark:bg-purple-950 text-purple-700 dark:text-purple-300">
                           {s.section}
+                        </span>
+                      )}
+                      {s.inviteStatus === "declined" && (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-red-100 dark:bg-red-950 text-red-700 dark:text-red-300">
+                          {t("declinedBefore")}
                         </span>
                       )}
                       {!isOwn && tab === "all" && (

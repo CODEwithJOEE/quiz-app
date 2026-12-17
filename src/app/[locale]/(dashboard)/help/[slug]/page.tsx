@@ -3,7 +3,7 @@ export const dynamic = "force-dynamic";
 import { redirect, Link } from "@/i18n/navigation";
 import { notFound } from "next/navigation";
 import { ArrowLeft } from "lucide-react";
-import { getCurrentProfile } from "@/lib/auth";
+import { getCachedProfile } from "@/lib/auth";
 import { getArticle, type HelpSection } from "../content";
 import { Card } from "@/components/ui/Card";
 import { setRequestLocale, getTranslations } from "next-intl/server";
@@ -17,7 +17,7 @@ export default async function HelpArticlePage({
   setRequestLocale(locale);
   const t = await getTranslations("Help");
 
-  const me = await getCurrentProfile();
+  const me = await getCachedProfile();
   if (!me) {
     redirect({ href: "/login", locale });
     return null;

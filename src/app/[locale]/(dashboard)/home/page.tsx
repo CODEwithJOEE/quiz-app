@@ -1,6 +1,6 @@
 export const dynamic = "force-dynamic";
 
-import { getCurrentProfile } from "@/lib/auth";
+import { getCachedProfile } from "@/lib/auth";
 import { getStudentInvitations } from "@/lib/rooms";
 import { createClient } from "@/lib/supabase/server";
 import { redirect, Link } from "@/i18n/navigation";
@@ -16,6 +16,7 @@ import { Badge } from "@/components/ui/Badge";
 import Avatar from "@/components/Avatar";
 import InvitationCard from "./InvitationCard";
 import { setRequestLocale, getTranslations } from "next-intl/server";
+import LiveRefresh from "@/components/LiveRefresh";
 
 export default async function HomePage({
   params,
@@ -24,7 +25,7 @@ export default async function HomePage({
 }) {
   const { locale } = await params;
   setRequestLocale(locale);
-  const me = await getCurrentProfile();
+  const me = await getCachedProfile();
   if (!me) {
     redirect({ href: "/login", locale });
     return null;
@@ -54,6 +55,9 @@ export default async function HomePage({
 
   return (
     <div className="space-y-6">
+      {me.role === "student" && (
+        <LiveRefresh channel="live-home" tables={[{ table: "room_members" }]} />
+      )}
       {/* Greeting */}
       <div className="flex items-center gap-3">
         <Avatar

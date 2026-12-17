@@ -2,7 +2,7 @@ export const dynamic = "force-dynamic";
 
 import { redirect, Link } from "@/i18n/navigation";
 import { ArrowLeft } from "lucide-react";
-import { getCurrentProfile } from "@/lib/auth";
+import { getCachedProfile } from "@/lib/auth";
 import CreateRoomForm from "./CreateRoomForm";
 import { getLocale, setRequestLocale, getTranslations } from "next-intl/server";
 
@@ -13,7 +13,7 @@ export default async function NewRoomPage({
 }) {
   const { locale } = await params;
   setRequestLocale(locale);
-  const me = await getCurrentProfile();
+  const me = await getCachedProfile();
   if (!me || me.role !== "teacher") redirect({ href: "/rooms", locale });
 
   const t = await getTranslations("Rooms");

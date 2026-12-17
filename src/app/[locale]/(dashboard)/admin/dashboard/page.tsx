@@ -15,7 +15,7 @@ import {
   ArrowRight,
   Activity,
 } from "lucide-react";
-import { getCurrentProfile } from "@/lib/auth";
+import { getCachedProfile } from "@/lib/auth";
 import { getDashboardData } from "./actions";
 import { Card } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
@@ -34,7 +34,7 @@ export default async function AdminDashboardPage({
   const t = await getTranslations("AdminDashboard");
   const tRoles = await getTranslations("Roles");
 
-  const me = await getCurrentProfile();
+  const me = await getCachedProfile();
   if (!me) {
     redirect({ href: "/login", locale });
     return null;

@@ -4,9 +4,17 @@ import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import { getCurrentProfile } from "@/lib/auth";
 
+const MAX_FEEDBACK = 4000;
+
+type AnswerRow = {
+  id: string;
+  is_correct: boolean | null;
+  questions: { points: number; question_type: string } | null;
+};
+
 export async function gradeAttempt(
   attemptId: string,
-  quizId: string,
+  _quizId: string,
   data: {
     scores: Record<string, number>;
     answerFeedback: Record<string, string>;
@@ -18,109 +26,72 @@ export async function gradeAttempt(
 
   const supabase = await createClient();
 
-  console.log("[gradeAttempt] START", { attemptId, quizId });
-  console.log("[gradeAttempt] scores data:", data.scores);
-  console.log("[gradeAttempt] feedback data:", data.answerFeedback);
-
-  // Verify attempt belongs to teacher's quiz
-  const { data: attempt, error: attemptError } = await supabase
+  // Verify the attempt belongs to one of this teacher's quizzes
+  const { data: attempt } = await supabase
     .from("attempts")
-    .select(
-      `
-      id, quiz_id, total_points, status,
-      quizzes ( room_id, rooms ( teacher_id ) )
-    `,
-    )
+    .select("id, quiz_id, status, quizzes ( rooms ( teacher_id ) )")
     .eq("id", attemptId)
     .single();
 
-  console.log("[gradeAttempt] attempt fetch:", {
-    attempt,
-    error: attemptError,
-  });
-
   if (!attempt) return { error: "Attempt not found" };
-  if ((attempt as any).quizzes?.rooms?.teacher_id !== me.id) {
+  if (
+    (attempt as unknown as { quizzes?: { rooms?: { teacher_id?: string } } }).quizzes?.rooms
+      ?.teacher_id !== me.id
+  ) {
     return { error: "Forbidden" };
   }
+  // In-progress attempts are still being answered; terminated ones are zeroed by design.
+  if (attempt.status !== "submitted") {
+    return { error: "Only submitted attempts can be graded." };
+  }
 
-  // Get all answers with question info
-  const { data: answers, error: answersError } = await supabase
+  const { data: answers, error: answersErr } = await supabase
     .from("answers")
-    .select(
-      `
-      id, question_id,
-      questions ( points, question_type )
-    `,
-    )
+    .select("id, is_correct, questions ( points, question_type )")
     .eq("attempt_id", attemptId);
 
-  console.log("[gradeAttempt] answers fetch:", {
-    count: answers?.length,
-    answers,
-    error: answersError,
-  });
-
+  if (answersErr) return { error: answersErr.message };
   if (!answers) return { error: "Walang answers" };
+  const rows = answers as unknown as AnswerRow[];
 
-  // Update each essay answer
-  for (const a of answers) {
-    const qType = (a as any).questions?.question_type;
-    console.log(`[gradeAttempt] answer ${a.id} type:`, qType);
+  // 1) Save every essay grade, clamped to 0..question points. Stop on the
+  //    first failure so we never mark an attempt "graded" half-saved.
+  const essayPoints = new Map<string, number>();
+  for (const a of rows) {
+    if (a.questions?.question_type !== "essay") continue;
 
-    if (qType === "essay") {
-      const points = data.scores[a.id] ?? 0;
-      const fb = data.answerFeedback[a.id] ?? null;
+    const max = Number(a.questions?.points ?? 0);
+    const raw = Number(data.scores?.[a.id] ?? 0);
+    const points = Number.isFinite(raw) ? Math.min(Math.max(raw, 0), max) : 0;
+    const feedback = (data.answerFeedback?.[a.id] ?? "").trim().slice(0, MAX_FEEDBACK) || null;
 
-      console.log(`[gradeAttempt] updating essay answer ${a.id}:`, {
-        points,
-        fb,
-      });
+    const { data: updated, error: updateErr } = await supabase
+      .from("answers")
+      .update({ points_awarded: points, feedback })
+      .eq("id", a.id)
+      .select("id");
 
-      const { data: updated, error: updateErr } = await supabase
-        .from("answers")
-        .update({
-          points_awarded: points,
-          feedback: fb,
-        })
-        .eq("id", a.id)
-        .select("id, points_awarded, feedback");
-
-      console.log(`[gradeAttempt] answer ${a.id} update result:`, {
-        updated,
-        error: updateErr,
-      });
+    if (updateErr) {
+      console.error("[gradeAttempt] answer update failed:", updateErr.message);
+      return { error: updateErr.message };
     }
+    if (!updated || updated.length === 0) {
+      return { error: "Hindi na-save ang grade ng isang sagot (walang permiso)." };
+    }
+    essayPoints.set(a.id, points);
   }
 
-  // Compute total score
-  const { data: allAnswers } = await supabase
-    .from("answers")
-    .select(
-      `
-      id,
-      points_awarded,
-      questions ( points, question_type ),
-      options:selected_option_id ( is_correct )
-    `,
-    )
-    .eq("attempt_id", attemptId);
-
+  // 2) Total = correct MCQs (flag set when the student submitted) + essay grades
   let totalScore = 0;
-  for (const a of allAnswers ?? []) {
-    const qType = (a as any).questions?.question_type ?? "multiple_choice";
-    const points = (a as any).questions?.points ?? 0;
-
-    if (qType === "essay") {
-      totalScore += a.points_awarded ?? 0;
-    } else {
-      if ((a as any).options?.is_correct) totalScore += points;
+  for (const a of rows) {
+    const points = Number(a.questions?.points ?? 0);
+    if (a.questions?.question_type === "essay") {
+      totalScore += essayPoints.get(a.id) ?? 0;
+    } else if (a.is_correct === true) {
+      totalScore += points;
     }
   }
 
-  console.log("[gradeAttempt] computed totalScore:", totalScore);
-
-  // Update attempt
   const { data: updatedAttempt, error: attemptUpdateErr } = await supabase
     .from("attempts")
     .update({
@@ -128,22 +99,17 @@ export async function gradeAttempt(
       grading_status: "graded",
       graded_at: new Date().toISOString(),
       graded_by: me.id,
-      teacher_feedback: data.teacherFeedback || null,
+      teacher_feedback: (data.teacherFeedback ?? "").trim().slice(0, MAX_FEEDBACK) || null,
     })
     .eq("id", attemptId)
-    .select("id, score, grading_status");
-
-  console.log("[gradeAttempt] attempt update result:", {
-    updatedAttempt,
-    error: attemptUpdateErr,
-  });
+    .select("id");
 
   if (attemptUpdateErr) return { error: attemptUpdateErr.message };
   if (!updatedAttempt || updatedAttempt.length === 0) {
-    return { error: "Hindi na-update ang attempt (RLS issue?)." };
+    return { error: "Hindi na-update ang attempt (walang permiso)." };
   }
 
-  revalidatePath(`/quiz/${quizId}/attempts`);
-  revalidatePath(`/quiz/${quizId}/attempts/${attemptId}/grade`);
+  revalidatePath(`/quiz/${attempt.quiz_id}/attempts`);
+  revalidatePath(`/quiz/${attempt.quiz_id}/attempts/${attemptId}/grade`);
   return { ok: true, score: totalScore };
 }

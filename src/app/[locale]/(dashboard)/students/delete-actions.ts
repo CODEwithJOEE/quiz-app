@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getCurrentProfile } from "@/lib/auth";
+import { purgeExpiredAccounts } from "@/lib/purge";
 
 const RETENTION_DAYS = 7;
 
@@ -61,11 +62,24 @@ export async function scheduleDelete(studentId: string, reason?: string) {
     return { error: "Hindi na-update. Possible RLS issue." };
   }
 
-  // Ban user sa auth
+  // Ban user sa auth. If this fails, undo the schedule so the account is
+  // never left "deleted" in the app but still able to sign in.
   const admin = createAdminClient();
-  await admin.auth.admin.updateUserById(studentId, {
+  const { error: banError } = await admin.auth.admin.updateUserById(studentId, {
     ban_duration: "876000h",
   });
+  if (banError) {
+    await supabase
+      .from("profiles")
+      .update({
+        deleted_at: null,
+        deletion_scheduled_for: null,
+        deleted_by: null,
+        deletion_reason: null,
+      })
+      .eq("id", studentId);
+    return { error: `Hindi na-ban ang account: ${banError.message}` };
+  }
 
   revalidatePath("/students");
   revalidatePath("/admin/users");
@@ -122,11 +136,16 @@ export async function restoreStudent(studentId: string) {
     return { error: "Hindi na-update. Possible RLS issue." };
   }
 
-  // Unban
+  // Unban (a failure here must be visible, or the student stays locked out)
   const admin = createAdminClient();
-  await admin.auth.admin.updateUserById(studentId, {
+  const { error: unbanError } = await admin.auth.admin.updateUserById(studentId, {
     ban_duration: "none",
   });
+  if (unbanError) {
+    return {
+      error: `Na-restore sa app pero hindi na-unban ang account: ${unbanError.message}. Subukan ulit.`,
+    };
+  }
 
   revalidatePath("/students");
   revalidatePath("/admin/users");
@@ -139,8 +158,8 @@ export async function restoreStudent(studentId: string) {
 }
 
 // =====================================================
-// LAZY CLEANUP — purge expired deletions
-// Called on /students page load or manually by admin
+// PURGE expired deletions (manual run by an admin).
+// The daily cron (/api/cron/purge-deletions) calls the same code.
 // =====================================================
 export async function purgeExpiredDeletions() {
   const me = await getCurrentProfile();
@@ -148,40 +167,10 @@ export async function purgeExpiredDeletions() {
     return { error: "Forbidden" };
   }
 
-  const supabase = await createClient();
-  const admin = createAdminClient();
-
-  // Find expired deletions
-  const { data: expired } = await supabase
-    .from("profiles")
-    .select("id, email, full_name")
-    .not("deletion_scheduled_for", "is", null)
-    .lt("deletion_scheduled_for", new Date().toISOString());
-
-  if (!expired || expired.length === 0) {
-    return { ok: true, purged: 0 };
-  }
-
-  // Delete from auth (cascades to profiles, attempts, etc.)
-  let purgedCount = 0;
-  const errors: string[] = [];
-
-  for (const user of expired) {
-    const { error } = await admin.auth.admin.deleteUser(user.id);
-    if (error) {
-      errors.push(`${user.email}: ${error.message}`);
-    } else {
-      purgedCount++;
-    }
-  }
+  const result = await purgeExpiredAccounts();
+  if (!result.ok) return { error: result.error };
 
   revalidatePath("/students");
   revalidatePath("/admin/users");
-
-  return {
-    ok: true,
-    purged: purgedCount,
-    failed: errors.length,
-    errors: errors.length > 0 ? errors : undefined,
-  };
+  return result;
 }

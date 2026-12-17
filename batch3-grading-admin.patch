@@ -1,0 +1,2028 @@
+diff --git a/eslint.config.mjs b/eslint.config.mjs
+index 05e726d..065f104 100644
+--- a/eslint.config.mjs
++++ b/eslint.config.mjs
+@@ -5,6 +5,11 @@ import nextTs from "eslint-config-next/typescript";
+ const eslintConfig = defineConfig([
+   ...nextVitals,
+   ...nextTs,
++  {
++    // Test doubles legitimately use loose types.
++    files: ["**/*.test.{ts,tsx}", "test-utils/**"],
++    rules: { "@typescript-eslint/no-explicit-any": "off" },
++  },
+   // Override default ignores of eslint-config-next.
+   globalIgnores([
+     // Default ignores of eslint-config-next:
+diff --git a/lib/purge.test.ts b/lib/purge.test.ts
+new file mode 100644
+index 0000000..ac096cd
+--- /dev/null
++++ b/lib/purge.test.ts
+@@ -0,0 +1,47 @@
++import { describe, it, expect, vi, beforeEach } from "vitest";
++import { fakeSupabase } from "@/test-utils/fakeSupabase";
++
++const ctx = vi.hoisted(() => ({ admin: null as any }));
++vi.mock("@/lib/supabase/admin", () => ({ createAdminClient: () => ctx.admin }));
++import { purgeExpiredAccounts } from "./purge";
++
++const remove = vi.fn();
++const deleteUser = vi.fn();
++function setup(expired: any[]) {
++  const f = fakeSupabase((c) => (c.table === "profiles" ? { data: expired } : undefined));
++  ctx.admin = {
++    ...f.client,
++    storage: { from: () => ({ list: async () => ({ data: [{ name: "a.jpg" }] }), remove }) },
++    auth: { admin: { deleteUser } },
++  };
++  return f.calls;
++}
++beforeEach(() => { remove.mockReset(); deleteUser.mockReset().mockResolvedValue({ error: null }); });
++
++describe("purgeExpiredAccounts", () => {
++  it("only ever targets students whose retention date has passed", async () => {
++    const calls = setup([{ id: "s1", email: "s1@x" }]);
++    await purgeExpiredAccounts(new Date("2026-02-01T00:00:00Z"));
++    const f = calls[0].filters;
++    expect(f).toContainEqual(["eq", "role", "student"]);
++    expect(f).toContainEqual(["lt", "deletion_scheduled_for", "2026-02-01T00:00:00.000Z"]);
++  });
++  it("deletes the photo files and the auth user", async () => {
++    setup([{ id: "s1", email: "s1@x" }]);
++    const r: any = await purgeExpiredAccounts();
++    expect(remove).toHaveBeenCalledWith(["s1/a.jpg"]);
++    expect(deleteUser).toHaveBeenCalledWith("s1");
++    expect(r).toMatchObject({ ok: true, purged: 1, failed: 0 });
++  });
++  it("keeps going when one account fails and reports it", async () => {
++    setup([{ id: "s1", email: "s1@x" }, { id: "s2", email: "s2@x" }]);
++    deleteUser.mockResolvedValueOnce({ error: { message: "nope" } });
++    const r: any = await purgeExpiredAccounts();
++    expect(r.purged).toBe(1); expect(r.failed).toBe(1); expect(r.errors[0]).toMatch(/s1@x/);
++  });
++  it("nothing expired = no work", async () => {
++    setup([]);
++    expect(await purgeExpiredAccounts()).toMatchObject({ ok: true, purged: 0 });
++    expect(deleteUser).not.toHaveBeenCalled();
++  });
++});
+diff --git a/lib/purge.ts b/lib/purge.ts
+new file mode 100644
+index 0000000..a3a9717
+--- /dev/null
++++ b/lib/purge.ts
+@@ -0,0 +1,53 @@
++import { createAdminClient } from "@/lib/supabase/admin";
++
++const AVATAR_BUCKET = "avatars";
++
++/**
++ * Permanently delete student accounts whose 7-day retention has passed.
++ * Uses the service-role client, so it must only be called from trusted
++ * server code (the cron route, or a super_admin-guarded action).
++ *
++ * Only role = 'student' is ever purged, whatever the table says.
++ */
++export async function purgeExpiredAccounts(now = new Date()) {
++  const admin = createAdminClient();
++
++  const { data: expired, error } = await admin
++    .from("profiles")
++    .select("id, email")
++    .eq("role", "student")
++    .not("deletion_scheduled_for", "is", null)
++    .lt("deletion_scheduled_for", now.toISOString())
++    .limit(200);
++
++  if (error) return { ok: false as const, error: error.message };
++  if (!expired || expired.length === 0) return { ok: true as const, purged: 0, failed: 0 };
++
++  let purged = 0;
++  const errors: string[] = [];
++
++  for (const user of expired) {
++    // Remove the photo files first (deleting the user does not touch storage)
++    try {
++      const { data: files } = await admin.storage.from(AVATAR_BUCKET).list(user.id);
++      if (files && files.length > 0) {
++        await admin.storage
++          .from(AVATAR_BUCKET)
++          .remove(files.map((f) => `${user.id}/${f.name}`));
++      }
++    } catch {
++      /* orphaned file at worst; never block the purge */
++    }
++
++    const { error: delErr } = await admin.auth.admin.deleteUser(user.id);
++    if (delErr) errors.push(`${user.email}: ${delErr.message}`);
++    else purged++;
++  }
++
++  return {
++    ok: true as const,
++    purged,
++    failed: errors.length,
++    errors: errors.length > 0 ? errors : undefined,
++  };
++}
+diff --git a/lib/quiz/validateQuestion.test.ts b/lib/quiz/validateQuestion.test.ts
+new file mode 100644
+index 0000000..2a53474
+--- /dev/null
++++ b/lib/quiz/validateQuestion.test.ts
+@@ -0,0 +1,39 @@
++import { describe, it, expect } from "vitest";
++import { validateQuestion } from "./validateQuestion";
++
++const mcq = (over = {}) => ({
++  text: "2+2?", type: "multiple_choice" as const, points: 1,
++  options: [{ text: "3", isCorrect: false }, { text: "4", isCorrect: true }], ...over,
++});
++
++describe("validateQuestion", () => {
++  it("accepts a normal MCQ and trims text", () => {
++    const r = validateQuestion(mcq({ text: "  2+2?  " }));
++    expect(r.ok && r.value.text).toBe("2+2?");
++  });
++  it.each([[0], [-5], [NaN], [Infinity], [1001]])("rejects points = %s", (points) => {
++    expect(validateQuestion(mcq({ points })).ok).toBe(false);
++  });
++  it("rejects empty text, <2 options, blank option, no correct option", () => {
++    expect(validateQuestion(mcq({ text: "   " })).ok).toBe(false);
++    expect(validateQuestion(mcq({ options: [{ text: "a", isCorrect: true }] })).ok).toBe(false);
++    expect(validateQuestion(mcq({ options: [{ text: "a", isCorrect: true }, { text: " ", isCorrect: false }] })).ok).toBe(false);
++    expect(validateQuestion(mcq({ options: [{ text: "a", isCorrect: false }, { text: "b", isCorrect: false }] })).ok).toBe(false);
++  });
++  it("rejects more than 10 options", () => {
++    const options = Array.from({ length: 11 }, (_, i) => ({ text: `o${i}`, isCorrect: i === 0 }));
++    expect(validateQuestion(mcq({ options })).ok).toBe(false);
++  });
++  it("essay: ignores options, validates word limits", () => {
++    const ok = validateQuestion({ text: "Explain", type: "essay", points: 10, wordLimitMin: 50, wordLimitMax: 200, rubric: " r " });
++    expect(ok.ok && ok.value.wordLimitMax).toBe(200);
++    expect(ok.ok && ok.value.rubric).toBe("r");
++    expect(validateQuestion({ text: "x", type: "essay", points: 1, wordLimitMin: 300, wordLimitMax: 100 }).ok).toBe(false);
++    expect(validateQuestion({ text: "x", type: "essay", points: 1, wordLimitMin: -1 }).ok).toBe(false);
++    expect(validateQuestion({ text: "x", type: "essay", points: 1, wordLimitMax: 1.5 }).ok).toBe(false);
++  });
++  it("rejects unknown question type", () => {
++    // @ts-expect-error deliberately invalid
++    expect(validateQuestion({ text: "x", type: "oral", points: 1 }).ok).toBe(false);
++  });
++});
+diff --git a/lib/quiz/validateQuestion.ts b/lib/quiz/validateQuestion.ts
+new file mode 100644
+index 0000000..91eb053
+--- /dev/null
++++ b/lib/quiz/validateQuestion.ts
+@@ -0,0 +1,103 @@
++// Single source of truth for what a valid question looks like.
++// Used by addQuestion, updateQuestion and bulkInsertQuestions (server side).
++
++export type QuestionType = "multiple_choice" | "essay";
++
++export type QuestionInput = {
++  text: string;
++  type: QuestionType;
++  points: number;
++  options?: { id?: string; text: string; isCorrect: boolean }[];
++  wordLimitMin?: number | null;
++  wordLimitMax?: number | null;
++  rubric?: string | null;
++};
++
++export type NormalizedQuestion = {
++  text: string;
++  type: QuestionType;
++  points: number;
++  options: { id?: string; text: string; isCorrect: boolean }[];
++  wordLimitMin: number | null;
++  wordLimitMax: number | null;
++  rubric: string | null;
++};
++
++export const LIMITS = {
++  text: 2000,
++  option: 500,
++  rubric: 2000,
++  maxPoints: 1000,
++  minOptions: 2,
++  maxOptions: 10,
++  maxWords: 10000,
++};
++
++function cleanLimit(v: unknown, label: string): { v: number | null; error?: string } {
++  if (v === null || v === undefined || v === "") return { v: null };
++  const n = Number(v);
++  if (!Number.isFinite(n) || !Number.isInteger(n) || n < 0 || n > LIMITS.maxWords) {
++    return { v: null, error: `${label} must be a whole number between 0 and ${LIMITS.maxWords}` };
++  }
++  return { v: n === 0 ? null : n };
++}
++
++export function validateQuestion(
++  input: QuestionInput,
++): { ok: true; value: NormalizedQuestion } | { ok: false; error: string } {
++  const text = (input.text ?? "").trim();
++  if (!text) return { ok: false, error: "Question text required" };
++  if (text.length > LIMITS.text) {
++    return { ok: false, error: `Question text is too long (max ${LIMITS.text})` };
++  }
++
++  const pts = Number(input.points);
++  if (!Number.isFinite(pts) || pts <= 0 || pts > LIMITS.maxPoints) {
++    return { ok: false, error: `Points must be more than 0 and at most ${LIMITS.maxPoints}` };
++  }
++  const points = Math.round(pts * 100) / 100;
++
++  if (input.type !== "multiple_choice" && input.type !== "essay") {
++    return { ok: false, error: "Invalid question type" };
++  }
++
++  if (input.type === "essay") {
++    const min = cleanLimit(input.wordLimitMin, "Minimum words");
++    if (min.error) return { ok: false, error: min.error };
++    const max = cleanLimit(input.wordLimitMax, "Maximum words");
++    if (max.error) return { ok: false, error: max.error };
++    if (min.v !== null && max.v !== null && min.v > max.v) {
++      return { ok: false, error: "Minimum words cannot be more than maximum words" };
++    }
++    const rubric = (input.rubric ?? "").trim();
++    if (rubric.length > LIMITS.rubric) {
++      return { ok: false, error: `Rubric is too long (max ${LIMITS.rubric})` };
++    }
++    return {
++      ok: true,
++      value: { text, type: "essay", points, options: [], wordLimitMin: min.v, wordLimitMax: max.v, rubric: rubric || null },
++    };
++  }
++
++  const options = (input.options ?? []).map((o) => ({
++    id: o.id,
++    text: (o.text ?? "").trim(),
++    isCorrect: !!o.isCorrect,
++  }));
++  if (options.some((o) => o.text === "")) {
++    return { ok: false, error: "Options cannot be empty" };
++  }
++  if (options.length < LIMITS.minOptions) return { ok: false, error: "At least 2 options required" };
++  if (options.length > LIMITS.maxOptions) {
++    return { ok: false, error: `At most ${LIMITS.maxOptions} options allowed` };
++  }
++  if (options.some((o) => o.text.length > LIMITS.option)) {
++    return { ok: false, error: `An option is too long (max ${LIMITS.option})` };
++  }
++  if (!options.some((o) => o.isCorrect)) return { ok: false, error: "Mark one option as correct" };
++
++  return {
++    ok: true,
++    value: { text, type: "multiple_choice", points, options, wordLimitMin: null, wordLimitMax: null, rubric: null },
++  };
++}
+diff --git a/messages/en.json b/messages/en.json
+index a5c1d48..6912645 100644
+--- a/messages/en.json
++++ b/messages/en.json
+@@ -305,7 +305,14 @@
+     "manualGrading": "⚠️ Manual grading required",
+     "pointsShort": "pt(s)",
+     "errorMinOptions": "At least 2 options required.",
+-    "backToRoom": "Back to room"
++    "backToRoom": "Back to room",
++    "edit": "Edit",
++    "save": "Save",
++    "saving": "Saving...",
++    "cancel": "Cancel",
++    "addOption": "Add option",
++    "removeOption": "Remove option",
++    "lockedBanner": "Students have already started this quiz. You can still fix typos in the wording, but questions can't be added, deleted or re-scored."
+   },
+   "QuizStudentView": {
+     "questions": "Questions",
+@@ -492,7 +499,8 @@
+     "requiredColumns": "Required columns:",
+     "hintCorrect": "= A / B / C / D (for MCQ).",
+     "hintType": "= multiple_choice or essay.",
+-    "hintEssay": "Essay: use word_limit_min, word_limit_max, rubric."
++    "hintEssay": "Essay: use word_limit_min, word_limit_max, rubric.",
++    "importedPartial": "{count} imported, {failed} skipped. First problem: row {row} — {reason}"
+   },
+   "Students": {
+     "title": "My Students",
+diff --git a/messages/tl.json b/messages/tl.json
+index 9d54dd6..e33523c 100644
+--- a/messages/tl.json
++++ b/messages/tl.json
+@@ -305,7 +305,14 @@
+     "manualGrading": "⚠️ Kailangan ng manual grading",
+     "pointsShort": "pt(s)",
+     "errorMinOptions": "Kailangan at least 2 pagpipilian.",
+-    "backToRoom": "Bumalik sa silid"
++    "backToRoom": "Bumalik sa silid",
++    "edit": "I-edit",
++    "save": "I-save",
++    "saving": "Sine-save...",
++    "cancel": "Kanselahin",
++    "addOption": "Magdagdag ng option",
++    "removeOption": "Alisin ang option",
++    "lockedBanner": "May mga estudyante nang nagsimula sa quiz na ito. Pwede pang ayusin ang mga typo sa text, pero hindi na pwedeng magdagdag, magbura, o magpalit ng puntos ng mga tanong."
+   },
+   "QuizStudentView": {
+     "questions": "Mga Tanong",
+@@ -492,7 +499,8 @@
+     "requiredColumns": "Mga kailangang column:",
+     "hintCorrect": "= A / B / C / D (para sa MCQ).",
+     "hintType": "= multiple_choice o essay.",
+-    "hintEssay": "Sanaysay: gamitin ang word_limit_min, word_limit_max, rubric."
++    "hintEssay": "Sanaysay: gamitin ang word_limit_min, word_limit_max, rubric.",
++    "importedPartial": "{count} ang na-import, {failed} ang nilaktawan. Unang problema: row {row} — {reason}"
+   },
+   "Students": {
+     "title": "Aking mga Estudyante",
+diff --git a/src/app/[locale]/(dashboard)/admin/users/UserRow.tsx b/src/app/[locale]/(dashboard)/admin/users/UserRow.tsx
+index 2eea7ea..53b841e 100644
+--- a/src/app/[locale]/(dashboard)/admin/users/UserRow.tsx
++++ b/src/app/[locale]/(dashboard)/admin/users/UserRow.tsx
+@@ -91,11 +91,13 @@ export default function UserRow({
+                 studentName={user.full_name}
+                 studentEmail={user.email}
+               />
+-              <DeleteStudentModal
+-                studentId={user.id}
+-                studentName={user.full_name}
+-                studentEmail={user.email}
+-              />
++              {user.role === "student" && (
++                <DeleteStudentModal
++                  studentId={user.id}
++                  studentName={user.full_name}
++                  studentEmail={user.email}
++                />
++              )}
+             </div>
+           )}
+         </div>
+diff --git a/src/app/[locale]/(dashboard)/quiz/[quizId]/EditQuestionForm.tsx b/src/app/[locale]/(dashboard)/quiz/[quizId]/EditQuestionForm.tsx
+new file mode 100644
+index 0000000..a24761e
+--- /dev/null
++++ b/src/app/[locale]/(dashboard)/quiz/[quizId]/EditQuestionForm.tsx
+@@ -0,0 +1,167 @@
++"use client";
++
++import { useState, useTransition } from "react";
++import { useRouter } from "@/i18n/navigation";
++import { Check, Plus, X } from "lucide-react";
++import { useTranslations } from "next-intl";
++import { Button } from "@/components/ui/Button";
++import { Textarea } from "@/components/ui/Textarea";
++import { updateQuestion } from "./question-actions";
++
++type Opt = { id?: string; text: string; isCorrect: boolean };
++export type EditableQuestion = {
++  id: string;
++  question_text: string;
++  question_type: string;
++  points: number;
++  options?: { id: string; option_text: string; is_correct: boolean }[];
++  word_limit_min?: number | null;
++  word_limit_max?: number | null;
++  rubric?: string | null;
++};
++const MAX_OPTIONS = 10;
++
++/**
++ * Inline editor for one question.
++ * `locked` = students already started: only wording can change
++ * (text, rubric, option text). Points, correct answer, option count and
++ * word limits stay frozen so existing scores can never shift.
++ */
++export default function EditQuestionForm({
++  question,
++  locked,
++  onDone,
++}: {
++  question: EditableQuestion;
++  locked: boolean;
++  onDone: () => void;
++}) {
++  const t = useTranslations("QuizEditor");
++  const router = useRouter();
++  const [pending, startTransition] = useTransition();
++  const isEssay = question.question_type === "essay";
++
++  const [text, setText] = useState<string>(question.question_text ?? "");
++  const [points, setPoints] = useState<string>(String(question.points ?? 1));
++  const [opts, setOpts] = useState<Opt[]>(
++    (question.options ?? []).map((o) => ({
++      id: o.id,
++      text: o.option_text,
++      isCorrect: !!o.is_correct,
++    })),
++  );
++  const [wordMin, setWordMin] = useState<string>(question.word_limit_min ? String(question.word_limit_min) : "");
++  const [wordMax, setWordMax] = useState<string>(question.word_limit_max ? String(question.word_limit_max) : "");
++  const [rubric, setRubric] = useState<string>(question.rubric ?? "");
++  const [error, setError] = useState<string | null>(null);
++
++  function save() {
++    setError(null);
++    startTransition(async () => {
++      const res = await updateQuestion(question.id, {
++        questionText: text,
++        points: Number(points),
++        options: isEssay ? undefined : opts,
++        wordLimitMin: wordMin ? Number(wordMin) : null,
++        wordLimitMax: wordMax ? Number(wordMax) : null,
++        rubric: rubric || null,
++      });
++      if (res?.error) {
++        setError(res.error);
++        return;
++      }
++      router.refresh();
++      onDone();
++    });
++  }
++
++  const input =
++    "h-10 px-3 rounded-xl border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-brand/40 disabled:opacity-50";
++
++  return (
++    <div className="space-y-3 border-t border-border pt-3">
++      {error && (
++        <p className="text-sm text-red-600 bg-red-50 dark:bg-red-950 p-2 rounded">{error}</p>
++      )}
++
++      <Textarea rows={3} value={text} onChange={(e) => setText(e.target.value)} />
++
++      {!isEssay && (
++        <div className="space-y-2">
++          {opts.map((o, i) => (
++            <div key={o.id ?? `new-${i}`} className="flex items-center gap-2">
++              <button
++                type="button"
++                disabled={locked}
++                onClick={() => setOpts((p) => p.map((x, idx) => ({ ...x, isCorrect: idx === i })))}
++                className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 transition-colors disabled:cursor-not-allowed ${
++                  o.isCorrect ? "bg-green-600 text-white" : "bg-muted text-muted-foreground hover:bg-border"
++                }`}
++                aria-label="Mark as correct"
++              >
++                {o.isCorrect ? <Check className="w-4 h-4" /> : <span className="text-xs font-bold">{String.fromCharCode(65 + i)}</span>}
++              </button>
++              <input
++                value={o.text}
++                onChange={(e) => setOpts((p) => p.map((x, idx) => (idx === i ? { ...x, text: e.target.value } : x)))}
++                className={`flex-1 ${input}`}
++              />
++              {!locked && opts.length > 2 && (
++                <button
++                  type="button"
++                  onClick={() =>
++                    setOpts((p) => {
++                      const next = p.filter((_, idx) => idx !== i);
++                      // keep exactly one correct answer after removing the correct option
++                      return next.some((x) => x.isCorrect) ? next : next.map((x, idx) => ({ ...x, isCorrect: idx === 0 }));
++                    })
++                  }
++                  className="w-7 h-7 rounded-lg flex items-center justify-center text-muted-foreground hover:bg-red-50 dark:hover:bg-red-950 hover:text-red-600 shrink-0"
++                  aria-label={t("removeOption")}
++                >
++                  <X className="w-3.5 h-3.5" />
++                </button>
++              )}
++            </div>
++          ))}
++          {!locked && opts.length < MAX_OPTIONS && (
++            <Button type="button" variant="secondary" size="sm" onClick={() => setOpts((p) => [...p, { text: "", isCorrect: false }])}>
++              <Plus className="w-3.5 h-3.5" />
++              {t("addOption")}
++            </Button>
++          )}
++        </div>
++      )}
++
++      {isEssay && (
++        <div className="space-y-3">
++          <div className="grid grid-cols-2 gap-2">
++            <div>
++              <label className="text-xs font-medium text-muted-foreground">{t("minWords")}</label>
++              <input type="number" min={0} disabled={locked} value={wordMin} onChange={(e) => setWordMin(e.target.value)} className={`w-full mt-1 ${input}`} />
++            </div>
++            <div>
++              <label className="text-xs font-medium text-muted-foreground">{t("maxWords")}</label>
++              <input type="number" min={0} disabled={locked} value={wordMax} onChange={(e) => setWordMax(e.target.value)} className={`w-full mt-1 ${input}`} />
++            </div>
++          </div>
++          <Textarea label={t("rubricLabel")} rows={2} value={rubric} onChange={(e) => setRubric(e.target.value)} />
++        </div>
++      )}
++
++      <div className="flex items-center gap-3">
++        <label className="text-sm font-medium shrink-0">{t("points")}</label>
++        <input type="number" min={1} disabled={locked} value={points} onChange={(e) => setPoints(e.target.value)} className={`w-20 ${input}`} />
++      </div>
++
++      <div className="flex gap-2">
++        <Button variant="secondary" size="sm" className="flex-1" onClick={onDone} disabled={pending}>
++          {t("cancel")}
++        </Button>
++        <Button size="sm" className="flex-1" onClick={save} disabled={pending} loading={pending}>
++          {pending ? t("saving") : t("save")}
++        </Button>
++      </div>
++    </div>
++  );
++}
+diff --git a/src/app/[locale]/(dashboard)/quiz/[quizId]/ExcelImport.tsx b/src/app/[locale]/(dashboard)/quiz/[quizId]/ExcelImport.tsx
+index acb6d3c..f8d849b 100644
+--- a/src/app/[locale]/(dashboard)/quiz/[quizId]/ExcelImport.tsx
++++ b/src/app/[locale]/(dashboard)/quiz/[quizId]/ExcelImport.tsx
+@@ -44,10 +44,20 @@ export default function ExcelImport({ quizId }: { quizId: string }) {
+         if (res?.error) {
+           setMessage({ type: "err", text: res.error });
+         } else {
+-          setMessage({
+-            type: "ok",
+-            text: t("imported", { count: res.inserted ?? 0 }),
+-          });
++          const skipped = res.failed ?? [];
++          setMessage(
++            skipped.length > 0
++              ? {
++                  type: "err",
++                  text: t("importedPartial", {
++                    count: res.inserted ?? 0,
++                    failed: skipped.length,
++                    row: skipped[0].row,
++                    reason: skipped[0].reason,
++                  }),
++                }
++              : { type: "ok", text: t("imported", { count: res.inserted ?? 0 }) },
++          );
+           router.refresh();
+         }
+         setFileName(null);
+diff --git a/src/app/[locale]/(dashboard)/quiz/[quizId]/QuizEditor.tsx b/src/app/[locale]/(dashboard)/quiz/[quizId]/QuizEditor.tsx
+index 0472d5b..d0c260a 100644
+--- a/src/app/[locale]/(dashboard)/quiz/[quizId]/QuizEditor.tsx
++++ b/src/app/[locale]/(dashboard)/quiz/[quizId]/QuizEditor.tsx
+@@ -15,6 +15,8 @@ import {
+   X,
+   ListChecks,
+   Sparkles,
++  Pencil,
++  AlertTriangle,
+ } from "lucide-react";
+ import { addQuestion, deleteQuestion } from "./question-actions";
+ import {
+@@ -22,6 +24,7 @@ import {
+   deleteQuiz,
+ } from "@/src/app/[locale]/(dashboard)/rooms/[roomId]/quiz-actions";
+ import ExcelImport from "./ExcelImport";
++import EditQuestionForm, { type EditableQuestion } from "./EditQuestionForm";
+ import { Button } from "@/components/ui/Button";
+ import { Card } from "@/components/ui/Card";
+ import { Badge } from "@/components/ui/Badge";
+@@ -30,13 +33,7 @@ import { EmptyState } from "@/components/ui/EmptyState";
+ import QuizStatusBadge from "@/components/QuizStatusBadge";
+ import { useTranslations } from "next-intl";
+ 
+-type Option = { id: string; option_text: string; is_correct: boolean };
+-type Question = {
+-  id: string;
+-  question_text: string;
+-  points: number;
+-  options: Option[];
+-};
++type Question = EditableQuestion;
+ 
+ type Tab = "questions" | "import";
+ 
+@@ -46,6 +43,8 @@ export default function QuizEditor({ quiz }: { quiz: any; isOwner: boolean }) {
+   const [error, setError] = useState<string | null>(null);
+   const [tab, setTab] = useState<Tab>("questions");
+   const t = useTranslations("QuizEditor");
++  // Students already started -> structure is frozen (see question-actions.ts)
++  const locked: boolean = !!quiz.hasAttempts;
+   // Form state
+   const [qText, setQText] = useState("");
+   const [opts, setOpts] = useState([
+@@ -276,6 +275,13 @@ export default function QuizEditor({ quiz }: { quiz: any; isOwner: boolean }) {
+         </div>
+       )}
+ 
++      {locked && (
++        <div className="flex items-start gap-2 bg-amber-50 dark:bg-amber-950 text-amber-800 dark:text-amber-200 p-3 rounded-xl text-sm">
++          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
++          <span>{t("lockedBanner")}</span>
++        </div>
++      )}
++
+       {/* Tab: Questions */}
+       {tab === "questions" && (
+         <div className="space-y-4">
+@@ -461,10 +467,16 @@ export default function QuizEditor({ quiz }: { quiz: any; isOwner: boolean }) {
+                     key={q.id}
+                     question={q}
+                     index={qi}
++                    locked={locked}
+                     onDelete={() => {
+                       if (!confirm(t("deleteQuestionConfirm"))) return;
++                      setError(null);
+                       startTransition(async () => {
+-                        await deleteQuestion(q.id, quiz.id);
++                        const res = await deleteQuestion(q.id, quiz.id);
++                        if (res?.error) {
++                          setError(res.error);
++                          return;
++                        }
+                         router.refresh();
+                       });
+                     }}
+@@ -488,13 +500,16 @@ export default function QuizEditor({ quiz }: { quiz: any; isOwner: boolean }) {
+ function QuestionCard({
+   question,
+   index,
++  locked,
+   onDelete,
+ }: {
+-  question: any;
++  question: EditableQuestion;
+   index: number;
++  locked: boolean;
+   onDelete: () => void;
+ }) {
+   const t = useTranslations("QuizEditor");
++  const [editing, setEditing] = useState(false);
+   const isEssay = question.question_type === "essay";
+ 
+   return (
+@@ -514,19 +529,34 @@ function QuestionCard({
+             )}
+           </div>
+         </div>
+-        <button
+-          onClick={onDelete}
+-          className="w-7 h-7 rounded-lg flex items-center justify-center text-muted-foreground hover:bg-red-50 dark:hover:bg-red-950 hover:text-red-600 shrink-0 transition-colors"
+-          aria-label="Delete question"
+-        >
+-          <Trash2 className="w-3.5 h-3.5" />
+-        </button>
++        <div className="flex items-center gap-1 shrink-0">
++          <button
++            onClick={() => setEditing((v) => !v)}
++            className="w-7 h-7 rounded-lg flex items-center justify-center text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
++            aria-label={t("edit")}
++          >
++            <Pencil className="w-3.5 h-3.5" />
++          </button>
++          {!locked && (
++            <button
++              onClick={onDelete}
++              className="w-7 h-7 rounded-lg flex items-center justify-center text-muted-foreground hover:bg-red-50 dark:hover:bg-red-950 hover:text-red-600 transition-colors"
++              aria-label="Delete question"
++            >
++              <Trash2 className="w-3.5 h-3.5" />
++            </button>
++          )}
++        </div>
+       </div>
+ 
++      {editing && (
++        <EditQuestionForm question={question} locked={locked} onDone={() => setEditing(false)} />
++      )}
++
+       {/* MCQ options */}
+-      {!isEssay && (
++      {!isEssay && !editing && (
+         <ul className="space-y-1.5">
+-          {question.options.map((o: any, oi: number) => (
++          {(question.options ?? []).map((o, oi) => (
+             <li
+               key={o.id}
+               className={`flex items-center gap-2 px-3 py-2 rounded-lg text-sm ${
+@@ -546,7 +576,7 @@ function QuestionCard({
+       )}
+ 
+       {/* Essay info */}
+-      {isEssay && (
++      {isEssay && !editing && (
+         <div className="text-xs text-muted-foreground space-y-1">
+           {(question.word_limit_min || question.word_limit_max) && (
+             <p>
+diff --git a/src/app/[locale]/(dashboard)/quiz/[quizId]/attempt-actions.ts b/src/app/[locale]/(dashboard)/quiz/[quizId]/attempt-actions.ts
+index 043b5bd..2e86a98 100644
+--- a/src/app/[locale]/(dashboard)/quiz/[quizId]/attempt-actions.ts
++++ b/src/app/[locale]/(dashboard)/quiz/[quizId]/attempt-actions.ts
+@@ -245,6 +245,9 @@ export async function teacherOverrideScore(
+   const teacherId = (attempt as any).quizzes?.rooms?.teacher_id;
+   if (teacherId !== me.id) return { error: "Forbidden" };
+ 
++  if (typeof newScore !== "number" || !Number.isFinite(newScore)) {
++    return { error: "Score must be a number" };
++  }
+   if (newScore < 0 || newScore > attempt.total_points) {
+     return { error: `Score must be between 0 and ${attempt.total_points}` };
+   }
+diff --git a/src/app/[locale]/(dashboard)/quiz/[quizId]/attempts/[attemptId]/grade-actions.ts b/src/app/[locale]/(dashboard)/quiz/[quizId]/attempts/[attemptId]/grade-actions.ts
+index 2bf336e..b6322c8 100644
+--- a/src/app/[locale]/(dashboard)/quiz/[quizId]/attempts/[attemptId]/grade-actions.ts
++++ b/src/app/[locale]/(dashboard)/quiz/[quizId]/attempts/[attemptId]/grade-actions.ts
+@@ -4,9 +4,17 @@ import { revalidatePath } from "next/cache";
+ import { createClient } from "@/lib/supabase/server";
+ import { getCurrentProfile } from "@/lib/auth";
+ 
++const MAX_FEEDBACK = 4000;
++
++type AnswerRow = {
++  id: string;
++  is_correct: boolean | null;
++  questions: { points: number; question_type: string } | null;
++};
++
+ export async function gradeAttempt(
+   attemptId: string,
+-  quizId: string,
++  _quizId: string,
+   data: {
+     scores: Record<string, number>;
+     answerFeedback: Record<string, string>;
+@@ -18,109 +26,72 @@ export async function gradeAttempt(
+ 
+   const supabase = await createClient();
+ 
+-  console.log("[gradeAttempt] START", { attemptId, quizId });
+-  console.log("[gradeAttempt] scores data:", data.scores);
+-  console.log("[gradeAttempt] feedback data:", data.answerFeedback);
+-
+-  // Verify attempt belongs to teacher's quiz
+-  const { data: attempt, error: attemptError } = await supabase
++  // Verify the attempt belongs to one of this teacher's quizzes
++  const { data: attempt } = await supabase
+     .from("attempts")
+-    .select(
+-      `
+-      id, quiz_id, total_points, status,
+-      quizzes ( room_id, rooms ( teacher_id ) )
+-    `,
+-    )
++    .select("id, quiz_id, status, quizzes ( rooms ( teacher_id ) )")
+     .eq("id", attemptId)
+     .single();
+ 
+-  console.log("[gradeAttempt] attempt fetch:", {
+-    attempt,
+-    error: attemptError,
+-  });
+-
+   if (!attempt) return { error: "Attempt not found" };
+-  if ((attempt as any).quizzes?.rooms?.teacher_id !== me.id) {
++  if (
++    (attempt as unknown as { quizzes?: { rooms?: { teacher_id?: string } } }).quizzes?.rooms
++      ?.teacher_id !== me.id
++  ) {
+     return { error: "Forbidden" };
+   }
++  // In-progress attempts are still being answered; terminated ones are zeroed by design.
++  if (attempt.status !== "submitted") {
++    return { error: "Only submitted attempts can be graded." };
++  }
+ 
+-  // Get all answers with question info
+-  const { data: answers, error: answersError } = await supabase
++  const { data: answers, error: answersErr } = await supabase
+     .from("answers")
+-    .select(
+-      `
+-      id, question_id,
+-      questions ( points, question_type )
+-    `,
+-    )
++    .select("id, is_correct, questions ( points, question_type )")
+     .eq("attempt_id", attemptId);
+ 
+-  console.log("[gradeAttempt] answers fetch:", {
+-    count: answers?.length,
+-    answers,
+-    error: answersError,
+-  });
+-
++  if (answersErr) return { error: answersErr.message };
+   if (!answers) return { error: "Walang answers" };
+-
+-  // Update each essay answer
+-  for (const a of answers) {
+-    const qType = (a as any).questions?.question_type;
+-    console.log(`[gradeAttempt] answer ${a.id} type:`, qType);
+-
+-    if (qType === "essay") {
+-      const points = data.scores[a.id] ?? 0;
+-      const fb = data.answerFeedback[a.id] ?? null;
+-
+-      console.log(`[gradeAttempt] updating essay answer ${a.id}:`, {
+-        points,
+-        fb,
+-      });
+-
+-      const { data: updated, error: updateErr } = await supabase
+-        .from("answers")
+-        .update({
+-          points_awarded: points,
+-          feedback: fb,
+-        })
+-        .eq("id", a.id)
+-        .select("id, points_awarded, feedback");
+-
+-      console.log(`[gradeAttempt] answer ${a.id} update result:`, {
+-        updated,
+-        error: updateErr,
+-      });
++  const rows = answers as unknown as AnswerRow[];
++
++  // 1) Save every essay grade, clamped to 0..question points. Stop on the
++  //    first failure so we never mark an attempt "graded" half-saved.
++  const essayPoints = new Map<string, number>();
++  for (const a of rows) {
++    if (a.questions?.question_type !== "essay") continue;
++
++    const max = Number(a.questions?.points ?? 0);
++    const raw = Number(data.scores?.[a.id] ?? 0);
++    const points = Number.isFinite(raw) ? Math.min(Math.max(raw, 0), max) : 0;
++    const feedback = (data.answerFeedback?.[a.id] ?? "").trim().slice(0, MAX_FEEDBACK) || null;
++
++    const { data: updated, error: updateErr } = await supabase
++      .from("answers")
++      .update({ points_awarded: points, feedback })
++      .eq("id", a.id)
++      .select("id");
++
++    if (updateErr) {
++      console.error("[gradeAttempt] answer update failed:", updateErr.message);
++      return { error: updateErr.message };
+     }
++    if (!updated || updated.length === 0) {
++      return { error: "Hindi na-save ang grade ng isang sagot (walang permiso)." };
++    }
++    essayPoints.set(a.id, points);
+   }
+ 
+-  // Compute total score
+-  const { data: allAnswers } = await supabase
+-    .from("answers")
+-    .select(
+-      `
+-      id,
+-      points_awarded,
+-      questions ( points, question_type ),
+-      options:selected_option_id ( is_correct )
+-    `,
+-    )
+-    .eq("attempt_id", attemptId);
+-
++  // 2) Total = correct MCQs (flag set when the student submitted) + essay grades
+   let totalScore = 0;
+-  for (const a of allAnswers ?? []) {
+-    const qType = (a as any).questions?.question_type ?? "multiple_choice";
+-    const points = (a as any).questions?.points ?? 0;
+-
+-    if (qType === "essay") {
+-      totalScore += a.points_awarded ?? 0;
+-    } else {
+-      if ((a as any).options?.is_correct) totalScore += points;
++  for (const a of rows) {
++    const points = Number(a.questions?.points ?? 0);
++    if (a.questions?.question_type === "essay") {
++      totalScore += essayPoints.get(a.id) ?? 0;
++    } else if (a.is_correct === true) {
++      totalScore += points;
+     }
+   }
+ 
+-  console.log("[gradeAttempt] computed totalScore:", totalScore);
+-
+-  // Update attempt
+   const { data: updatedAttempt, error: attemptUpdateErr } = await supabase
+     .from("attempts")
+     .update({
+@@ -128,22 +99,17 @@ export async function gradeAttempt(
+       grading_status: "graded",
+       graded_at: new Date().toISOString(),
+       graded_by: me.id,
+-      teacher_feedback: data.teacherFeedback || null,
++      teacher_feedback: (data.teacherFeedback ?? "").trim().slice(0, MAX_FEEDBACK) || null,
+     })
+     .eq("id", attemptId)
+-    .select("id, score, grading_status");
+-
+-  console.log("[gradeAttempt] attempt update result:", {
+-    updatedAttempt,
+-    error: attemptUpdateErr,
+-  });
++    .select("id");
+ 
+   if (attemptUpdateErr) return { error: attemptUpdateErr.message };
+   if (!updatedAttempt || updatedAttempt.length === 0) {
+-    return { error: "Hindi na-update ang attempt (RLS issue?)." };
++    return { error: "Hindi na-update ang attempt (walang permiso)." };
+   }
+ 
+-  revalidatePath(`/quiz/${quizId}/attempts`);
+-  revalidatePath(`/quiz/${quizId}/attempts/${attemptId}/grade`);
++  revalidatePath(`/quiz/${attempt.quiz_id}/attempts`);
++  revalidatePath(`/quiz/${attempt.quiz_id}/attempts/${attemptId}/grade`);
+   return { ok: true, score: totalScore };
+ }
+diff --git a/src/app/[locale]/(dashboard)/quiz/[quizId]/page.tsx b/src/app/[locale]/(dashboard)/quiz/[quizId]/page.tsx
+index 5083b90..98a982a 100644
+--- a/src/app/[locale]/(dashboard)/quiz/[quizId]/page.tsx
++++ b/src/app/[locale]/(dashboard)/quiz/[quizId]/page.tsx
+@@ -99,7 +99,16 @@ export default async function QuizPage({
+   }
+ 
+   if (isOwner) {
+-    return <QuizEditor quiz={{ ...quiz, questions: sorted }} isOwner={true} />;
++    const { count: attemptCount } = await supabase
++      .from("attempts")
++      .select("id", { count: "exact", head: true })
++      .eq("quiz_id", quizId);
++    return (
++      <QuizEditor
++        quiz={{ ...quiz, questions: sorted, hasAttempts: (attemptCount ?? 0) > 0 }}
++        isOwner={true}
++      />
++    );
+   }
+ 
+   if (quiz.status === "draft") {
+diff --git a/src/app/[locale]/(dashboard)/quiz/[quizId]/question-actions.ts b/src/app/[locale]/(dashboard)/quiz/[quizId]/question-actions.ts
+index afef13d..4d631fa 100644
+--- a/src/app/[locale]/(dashboard)/quiz/[quizId]/question-actions.ts
++++ b/src/app/[locale]/(dashboard)/quiz/[quizId]/question-actions.ts
+@@ -4,162 +4,306 @@ import { revalidatePath } from "next/cache";
+ import { createClient } from "@/lib/supabase/server";
+ import { getCurrentProfile } from "@/lib/auth";
+ import type { ParsedQuestion } from "@/lib/quiz/parseExcel";
++import { validateQuestion, type NormalizedQuestion } from "@/lib/quiz/validateQuestion";
+ 
+-export async function addQuestion(
+-  quizId: string,
+-  questionText: string,
+-  options: { text: string; isCorrect: boolean }[],
+-  points = 1,
+-  questionType: "multiple_choice" | "essay" = "multiple_choice",
+-  extras?: {
+-    wordLimitMin?: number | null;
+-    wordLimitMax?: number | null;
+-    rubric?: string | null;
+-  },
+-) {
+-  const me = await getCurrentProfile();
+-  if (!me || me.role !== "teacher") return { error: "Forbidden" };
++type Supabase = Awaited<ReturnType<typeof createClient>>;
+ 
+-  if (!questionText.trim()) return { error: "Question text required" };
++const LOCKED_MSG =
++  "May mga estudyante nang nagsimula sa quiz na ito, kaya hindi na pwedeng baguhin ang mga tanong o sagot. Text lang ang pwedeng i-edit.";
+ 
+-  // Validate based sa type
+-  if (questionType === "multiple_choice") {
+-    if (options.length < 2) return { error: "At least 2 options required" };
+-    if (!options.some((o) => o.isCorrect))
+-      return { error: "Mark one option as correct" };
+-  }
++// ---------- helpers ----------
++async function requireOwnedQuiz(supabase: Supabase, quizId: string, meId: string) {
++  const { data: quiz } = await supabase
++    .from("quizzes")
++    .select("id, status, rooms ( teacher_id )")
++    .eq("id", quizId)
++    .single();
++  if (!quiz) return { error: "Quiz not found" as const };
++  if ((quiz as unknown as { rooms?: { teacher_id?: string } }).rooms?.teacher_id !== meId) return { error: "Forbidden" as const };
++  return { quiz };
++}
+ 
+-  const supabase = await createClient();
++async function quizHasAttempts(supabase: Supabase, quizId: string) {
++  const { count } = await supabase
++    .from("attempts")
++    .select("id", { count: "exact", head: true })
++    .eq("quiz_id", quizId);
++  return (count ?? 0) > 0;
++}
+ 
+-  // Get current max order_index
+-  const { data: existing } = await supabase
++async function nextOrderIndex(supabase: Supabase, quizId: string) {
++  const { data } = await supabase
+     .from("questions")
+     .select("order_index")
+     .eq("quiz_id", quizId)
+     .order("order_index", { ascending: false })
+     .limit(1);
++  return data?.[0]?.order_index != null ? data[0].order_index + 1 : 0;
++}
+ 
+-  const nextOrder =
+-    existing?.[0]?.order_index != null ? existing[0].order_index + 1 : 0;
+-
+-  // Insert question
++/** Insert a question + its options; if the options fail, remove the question again. */
++async function insertQuestionWithOptions(
++  supabase: Supabase,
++  quizId: string,
++  v: NormalizedQuestion,
++  orderIndex: number,
++): Promise<{ error: string } | { id: string }> {
+   const { data: question, error } = await supabase
+     .from("questions")
+     .insert({
+       quiz_id: quizId,
+-      question_text: questionText,
+-      question_type: questionType,
+-      points,
+-      order_index: nextOrder,
+-      word_limit_min: extras?.wordLimitMin ?? null,
+-      word_limit_max: extras?.wordLimitMax ?? null,
+-      rubric: extras?.rubric ?? null,
++      question_text: v.text,
++      question_type: v.type,
++      points: v.points,
++      order_index: orderIndex,
++      word_limit_min: v.wordLimitMin,
++      word_limit_max: v.wordLimitMax,
++      rubric: v.rubric,
+     })
+     .select("id")
+     .single();
++  if (error || !question) return { error: error?.message ?? "Insert failed" };
+ 
+-  if (error) return { error: error.message };
++  if (v.type === "multiple_choice") {
++    const { error: optErr } = await supabase.from("options").insert(
++      v.options.map((o, i) => ({
++        question_id: question.id,
++        option_text: o.text,
++        is_correct: o.isCorrect,
++        order_index: i,
++      })),
++    );
++    if (optErr) {
++      await supabase.from("questions").delete().eq("id", question.id);
++      return { error: optErr.message };
++    }
++  }
++  return { id: question.id as string };
++}
+ 
+-  // Insert options (MCQ lang)
+-  if (questionType === "multiple_choice") {
+-    const optionRows = options.map((o, i) => ({
+-      question_id: question.id,
+-      option_text: o.text,
+-      is_correct: o.isCorrect,
+-      order_index: i,
+-    }));
++// ---------- add ----------
++export async function addQuestion(
++  quizId: string,
++  questionText: string,
++  options: { text: string; isCorrect: boolean }[],
++  points = 1,
++  questionType: "multiple_choice" | "essay" = "multiple_choice",
++  extras?: {
++    wordLimitMin?: number | null;
++    wordLimitMax?: number | null;
++    rubric?: string | null;
++  },
++) {
++  const me = await getCurrentProfile();
++  if (!me || me.role !== "teacher") return { error: "Forbidden" };
+ 
+-    const { error: optErr } = await supabase.from("options").insert(optionRows);
++  const v = validateQuestion({
++    text: questionText,
++    type: questionType,
++    points,
++    options,
++    wordLimitMin: extras?.wordLimitMin,
++    wordLimitMax: extras?.wordLimitMax,
++    rubric: extras?.rubric,
++  });
++  if (!v.ok) return { error: v.error };
+ 
+-    if (optErr) return { error: optErr.message };
+-  }
++  const supabase = await createClient();
++  const owned = await requireOwnedQuiz(supabase, quizId, me.id);
++  if ("error" in owned) return { error: owned.error };
++  if (await quizHasAttempts(supabase, quizId)) return { error: LOCKED_MSG, code: "locked" };
++
++  const res = await insertQuestionWithOptions(
++    supabase,
++    quizId,
++    v.value,
++    await nextOrderIndex(supabase, quizId),
++  );
++  if ("error" in res) return { error: res.error };
+ 
+   revalidatePath(`/quiz/${quizId}`);
+   return { ok: true };
+ }
+ 
+-export async function deleteQuestion(questionId: string, quizId: string) {
++// ---------- update (edit) ----------
++export async function updateQuestion(
++  questionId: string,
++  input: {
++    questionText: string;
++    points: number;
++    options?: { id?: string; text: string; isCorrect: boolean }[];
++    wordLimitMin?: number | null;
++    wordLimitMax?: number | null;
++    rubric?: string | null;
++  },
++) {
+   const me = await getCurrentProfile();
+   if (!me || me.role !== "teacher") return { error: "Forbidden" };
+ 
+   const supabase = await createClient();
++  const { data: q } = await supabase
++    .from("questions")
++    .select("id, quiz_id, question_type, points, options ( id )")
++    .eq("id", questionId)
++    .single();
++  if (!q) return { error: "Question not found" };
++
++  const owned = await requireOwnedQuiz(supabase, q.quiz_id, me.id);
++  if ("error" in owned) return { error: owned.error };
++
++  const locked = await quizHasAttempts(supabase, q.quiz_id);
++  const existingIds = new Set<string>(
++    ((q as unknown as { options?: { id: string }[] }).options ?? []).map((o) => o.id),
++  );
++
++  if (locked) {
++    // Typos only: text, rubric and option wording. Never points, correctness,
++    // option count, or word limits (that would change students' scores).
++    const text = (input.questionText ?? "").trim();
++    if (!text) return { error: "Question text required" };
++    const { error } = await supabase
++      .from("questions")
++      .update({
++        question_text: text,
++        ...(q.question_type === "essay" ? { rubric: (input.rubric ?? "").trim() || null } : {}),
++      })
++      .eq("id", questionId);
++    if (error) return { error: error.message };
++
++    for (const o of input.options ?? []) {
++      if (!o.id || !existingIds.has(o.id)) continue;
++      const optText = (o.text ?? "").trim();
++      if (!optText) return { error: "Options cannot be empty" };
++      const { error: oErr } = await supabase
++        .from("options")
++        .update({ option_text: optText })
++        .eq("id", o.id);
++      if (oErr) return { error: oErr.message };
++    }
++    revalidatePath(`/quiz/${q.quiz_id}`);
++    return { ok: true, lockedEdit: true };
++  }
++
++  const v = validateQuestion({
++    text: input.questionText,
++    type: q.question_type,
++    points: input.points,
++    options: input.options,
++    wordLimitMin: input.wordLimitMin,
++    wordLimitMax: input.wordLimitMax,
++    rubric: input.rubric,
++  });
++  if (!v.ok) return { error: v.error };
++  const n = v.value;
++
+   const { error } = await supabase
+     .from("questions")
+-    .delete()
++    .update({
++      question_text: n.text,
++      points: n.points,
++      word_limit_min: n.wordLimitMin,
++      word_limit_max: n.wordLimitMax,
++      rubric: n.rubric,
++    })
+     .eq("id", questionId);
+-
+   if (error) return { error: error.message };
+ 
+-  revalidatePath(`/quiz/${quizId}`);
++  if (n.type === "multiple_choice") {
++    const keep = new Set<string>();
++    for (let i = 0; i < n.options.length; i++) {
++      const o = n.options[i];
++      if (o.id && existingIds.has(o.id)) {
++        keep.add(o.id);
++        const { error: uErr } = await supabase
++          .from("options")
++          .update({ option_text: o.text, is_correct: o.isCorrect, order_index: i })
++          .eq("id", o.id);
++        if (uErr) return { error: uErr.message };
++      } else {
++        const { error: iErr } = await supabase.from("options").insert({
++          question_id: questionId,
++          option_text: o.text,
++          is_correct: o.isCorrect,
++          order_index: i,
++        });
++        if (iErr) return { error: iErr.message };
++      }
++    }
++    const removed = [...existingIds].filter((id) => !keep.has(id));
++    if (removed.length > 0) {
++      const { error: dErr } = await supabase.from("options").delete().in("id", removed);
++      if (dErr) return { error: dErr.message };
++    }
++  }
++
++  revalidatePath(`/quiz/${q.quiz_id}`);
+   return { ok: true };
+ }
+ 
+-export async function bulkInsertQuestions(
+-  quizId: string,
+-  parsed: ParsedQuestion[],
+-) {
++// ---------- delete ----------
++export async function deleteQuestion(questionId: string, _quizId?: string) {
+   const me = await getCurrentProfile();
+   if (!me || me.role !== "teacher") return { error: "Forbidden" };
+ 
+   const supabase = await createClient();
+-
+-  // Get starting order
+-  const { data: existing } = await supabase
++  const { data: q } = await supabase
+     .from("questions")
+-    .select("order_index")
+-    .eq("quiz_id", quizId)
+-    .order("order_index", { ascending: false })
+-    .limit(1);
++    .select("id, quiz_id")
++    .eq("id", questionId)
++    .single();
++  if (!q) return { error: "Question not found" };
+ 
+-  let nextOrder =
+-    existing?.[0]?.order_index != null ? existing[0].order_index + 1 : 0;
++  const owned = await requireOwnedQuiz(supabase, q.quiz_id, me.id);
++  if ("error" in owned) return { error: owned.error };
++  if (await quizHasAttempts(supabase, q.quiz_id)) return { error: LOCKED_MSG, code: "locked" };
+ 
+-  let inserted = 0;
+-
+-  for (const q of parsed) {
+-    // Determine question type (default to multiple_choice for old format)
+-    const questionType = q.question_type ?? "multiple_choice";
++  const { error } = await supabase.from("questions").delete().eq("id", questionId);
++  if (error) return { error: error.message };
+ 
+-    const { data: question, error } = await supabase
+-      .from("questions")
+-      .insert({
+-        quiz_id: quizId,
+-        question_text: q.question_text,
+-        question_type: questionType,
+-        points: q.points,
+-        order_index: nextOrder++,
+-        // Essay fields (null for MCQ)
+-        word_limit_min:
+-          questionType === "essay" ? (q.word_limit_min ?? null) : null,
+-        word_limit_max:
+-          questionType === "essay" ? (q.word_limit_max ?? null) : null,
+-        rubric: questionType === "essay" ? (q.rubric ?? null) : null,
+-      })
+-      .select("id")
+-      .single();
++  revalidatePath(`/quiz/${q.quiz_id}`);
++  return { ok: true };
++}
+ 
+-    if (error) continue;
++// ---------- bulk (Excel) ----------
++export async function bulkInsertQuestions(quizId: string, parsed: ParsedQuestion[]) {
++  const me = await getCurrentProfile();
++  if (!me || me.role !== "teacher") return { error: "Forbidden" };
++  if (!Array.isArray(parsed) || parsed.length === 0) return { error: "No questions to import" };
++  if (parsed.length > 500) return { error: "Too many questions (max 500 per import)" };
+ 
+-    // Insert options (MCQ only)
+-    if (questionType === "multiple_choice" && q.options.length > 0) {
+-      const optionRows = q.options.map((o) => ({
+-        question_id: question.id,
+-        option_text: o.option_text,
+-        is_correct: o.is_correct,
+-        order_index: o.order_index,
+-      }));
++  const supabase = await createClient();
++  const owned = await requireOwnedQuiz(supabase, quizId, me.id);
++  if ("error" in owned) return { error: owned.error };
++  if (await quizHasAttempts(supabase, quizId)) return { error: LOCKED_MSG, code: "locked" };
+ 
+-      const { error: optErr } = await supabase
+-        .from("options")
+-        .insert(optionRows);
++  let nextOrder = await nextOrderIndex(supabase, quizId);
++  let inserted = 0;
++  const failed: { row: number; reason: string }[] = [];
+ 
+-      if (!optErr) inserted++;
+-    } else {
+-      // Essay — no options, count as inserted
+-      inserted++;
++  for (let i = 0; i < parsed.length; i++) {
++    const q = parsed[i];
++    const v = validateQuestion({
++      text: q.question_text,
++      type: q.question_type ?? "multiple_choice",
++      points: q.points,
++      options: (q.options ?? []).map((o) => ({ text: o.option_text, isCorrect: o.is_correct })),
++      wordLimitMin: q.word_limit_min,
++      wordLimitMax: q.word_limit_max,
++      rubric: q.rubric,
++    });
++    if (!v.ok) {
++      failed.push({ row: i + 1, reason: v.error });
++      continue;
++    }
++    const res = await insertQuestionWithOptions(supabase, quizId, v.value, nextOrder);
++    if ("error" in res) {
++      failed.push({ row: i + 1, reason: res.error });
++      continue;
+     }
++    nextOrder++;
++    inserted++;
+   }
+ 
+   revalidatePath(`/quiz/${quizId}`);
+-  return { ok: true, inserted };
++  return { ok: true, inserted, failed };
+ }
+diff --git a/src/app/[locale]/(dashboard)/quiz/[quizId]/teacher-actions.test.ts b/src/app/[locale]/(dashboard)/quiz/[quizId]/teacher-actions.test.ts
+new file mode 100644
+index 0000000..0def1db
+--- /dev/null
++++ b/src/app/[locale]/(dashboard)/quiz/[quizId]/teacher-actions.test.ts
+@@ -0,0 +1,208 @@
++import { describe, it, expect, vi, beforeEach } from "vitest";
++import { fakeSupabase, type Call } from "@/test-utils/fakeSupabase";
++
++const ctx = vi.hoisted(() => ({ client: null as any, profile: null as any }));
++vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
++vi.mock("@/lib/supabase/server", () => ({ createClient: async () => ctx.client }));
++vi.mock("@/lib/auth", () => ({ getCurrentProfile: async () => ctx.profile }));
++
++import { gradeAttempt } from "./attempts/[attemptId]/grade-actions";
++import { updateQuizStatus } from "../../rooms/[roomId]/quiz-actions";
++import { deleteQuestion, updateQuestion, addQuestion, bulkInsertQuestions } from "./question-actions";
++
++const teacher = { id: "t1", role: "teacher" };
++beforeEach(() => { ctx.profile = teacher; });
++
++function use(resolve: (c: Call) => any) {
++  const f = fakeSupabase(resolve);
++  ctx.client = f.client;
++  return f.calls;
++}
++
++// ---------------------------------------------------------------- grading
++describe("gradeAttempt", () => {
++  const answers = [
++    { id: "e1", is_correct: null, questions: { points: 10, question_type: "essay" } },
++    { id: "m1", is_correct: true, questions: { points: 5, question_type: "multiple_choice" } },
++    { id: "m2", is_correct: false, questions: { points: 5, question_type: "multiple_choice" } },
++  ];
++  const base = (over: Partial<Record<string, any>> = {}) => (c: Call) => {
++    if (c.table === "attempts" && c.op === "select")
++      return { data: { id: "a1", quiz_id: "z1", status: "submitted", quizzes: { rooms: { teacher_id: "t1" } }, ...over.attempt } };
++    if (c.table === "answers" && c.op === "select") return { data: answers };
++    if (c.table === "answers" && c.op === "update") return over.answerUpdate ?? { data: [{ id: c.filters[0][2] }] };
++    if (c.table === "attempts" && c.op === "update") return { data: [{ id: "a1" }] };
++  };
++  const input = (e1: number) => ({ scores: { e1 }, answerFeedback: { e1: " nice " }, teacherFeedback: "ok" });
++  const finalScore = (calls: Call[]) => calls.find((c) => c.table === "attempts" && c.op === "update")!.payload.score;
++
++  it("clamps an essay grade to the question's points (no 999/20)", async () => {
++    const calls = use(base());
++    const r = await gradeAttempt("a1", "z1", input(999));
++    expect(r.ok).toBe(true);
++    expect(calls.find((c) => c.table === "answers" && c.op === "update")!.payload.points_awarded).toBe(10);
++    expect(finalScore(calls)).toBe(15); // 10 essay + 5 correct MCQ
++  });
++  it("negative and NaN grades become 0", async () => {
++    let calls = use(base()); await gradeAttempt("a1", "z1", input(-4)); expect(finalScore(calls)).toBe(5);
++    calls = use(base()); await gradeAttempt("a1", "z1", input(NaN)); expect(finalScore(calls)).toBe(5);
++  });
++  it("trims feedback", async () => {
++    const calls = use(base()); await gradeAttempt("a1", "z1", input(7));
++    expect(calls.find((c) => c.table === "answers" && c.op === "update")!.payload.feedback).toBe("nice");
++  });
++  it("refuses attempts that are not 'submitted'", async () => {
++    use(base({ attempt: { status: "in_progress" } }));
++    expect((await gradeAttempt("a1", "z1", input(5))).error).toMatch(/submitted/i);
++    use(base({ attempt: { status: "terminated" } }));
++    expect((await gradeAttempt("a1", "z1", input(5))).error).toBeTruthy();
++  });
++  it("refuses another teacher's attempt", async () => {
++    use(base({ attempt: { quizzes: { rooms: { teacher_id: "someone-else" } } } }));
++    expect((await gradeAttempt("a1", "z1", input(5))).error).toBe("Forbidden");
++  });
++  it("does NOT mark the attempt graded if an answer failed to save", async () => {
++    const calls = use(base({ answerUpdate: { error: { message: "boom" } } }));
++    const r = await gradeAttempt("a1", "z1", input(5));
++    expect(r.error).toBe("boom");
++    expect(calls.some((c) => c.table === "attempts" && c.op === "update")).toBe(false);
++  });
++  it("does not log student answers", async () => {
++    const spy = vi.spyOn(console, "log").mockImplementation(() => {});
++    use(base()); await gradeAttempt("a1", "z1", input(5));
++    expect(spy).not.toHaveBeenCalled(); spy.mockRestore();
++  });
++});
++
++// ---------------------------------------------------------------- quiz status
++describe("updateQuizStatus", () => {
++  const quiz = (over = {}) => ({ id: "z1", room_id: "r1", status: "draft", published_at: null, rooms: { teacher_id: "t1" }, ...over });
++  const mk = (o: { quiz?: any; questions?: any[]; attempts?: number }) => (c: Call) => {
++    if (c.table === "quizzes" && c.op === "select") return { data: quiz(o.quiz) };
++    if (c.table === "questions") return { data: o.questions ?? [] };
++    if (c.table === "attempts") return { count: o.attempts ?? 0 };
++    if (c.table === "quizzes" && c.op === "update") return {};
++  };
++  const mcq = (opts: boolean[]) => ({ id: "q", question_type: "multiple_choice", options: opts.map((x, i) => ({ id: `o${i}`, is_correct: x })) });
++
++  it("cannot publish a quiz with no questions", async () => {
++    use(mk({ questions: [] })); expect((await updateQuizStatus("z1", "published")).error).toMatch(/questions/i);
++  });
++  it("cannot publish an MCQ without a correct answer or with <2 options", async () => {
++    use(mk({ questions: [mcq([false, false])] })); expect((await updateQuizStatus("z1", "published")).error).toMatch(/#1/);
++    use(mk({ questions: [mcq([true])] })); expect((await updateQuizStatus("z1", "published")).error).toMatch(/#1/);
++  });
++  it("publishes a valid quiz (essays need no options) and sets published_at once", async () => {
++    const calls = use(mk({ questions: [mcq([true, false]), { id: "e", question_type: "essay", options: [] }] }));
++    expect((await updateQuizStatus("z1", "published")).ok).toBe(true);
++    expect(calls.find((c) => c.table === "quizzes" && c.op === "update")!.payload.published_at).toBeTruthy();
++  });
++  it("closing KEEPS the original published_at", async () => {
++    const calls = use(mk({ quiz: { status: "published", published_at: "2026-01-01T00:00:00Z" } }));
++    await updateQuizStatus("z1", "closed");
++    const p = calls.find((c) => c.table === "quizzes" && c.op === "update")!.payload;
++    expect(p).toEqual({ status: "closed", published_at: "2026-01-01T00:00:00Z" });
++  });
++  it("reopening a closed quiz keeps published_at too", async () => {
++    const calls = use(mk({ quiz: { status: "closed", published_at: "2026-01-01T00:00:00Z" }, questions: [mcq([true, false])] }));
++    await updateQuizStatus("z1", "published");
++    expect(calls.find((c) => c.table === "quizzes" && c.op === "update")!.payload.published_at).toBe("2026-01-01T00:00:00Z");
++  });
++  it("cannot go back to draft once students have attempts", async () => {
++    use(mk({ quiz: { status: "published" }, attempts: 3 }));
++    expect((await updateQuizStatus("z1", "draft")).error).toMatch(/nagsimula/i);
++  });
++  it("rejects someone else's quiz and invalid status", async () => {
++    use(mk({ quiz: { rooms: { teacher_id: "x" } } })); expect((await updateQuizStatus("z1", "closed")).error).toBe("Forbidden");
++    // @ts-expect-error invalid on purpose
++    expect((await updateQuizStatus("z1", "archived")).error).toBe("Invalid status");
++  });
++});
++
++// ---------------------------------------------------------------- questions
++describe("question actions", () => {
++  const owned = { id: "z1", status: "published", rooms: { teacher_id: "t1" } };
++  const mk = (o: { attempts: number; question?: any }) => (c: Call) => {
++    if (c.table === "quizzes" && c.op === "select") return { data: owned };
++    if (c.table === "attempts") return { count: o.attempts };
++    if (c.table === "questions" && c.op === "select")
++      return { data: o.question ?? { id: "q1", quiz_id: "z1", question_type: "multiple_choice", options: [{ id: "o1" }, { id: "o2" }] } };
++  };
++
++  it("deleteQuestion is blocked once students have attempts (scores would change)", async () => {
++    const calls = use(mk({ attempts: 2 }));
++    const r = await deleteQuestion("q1");
++    expect(r.code).toBe("locked");
++    expect(calls.some((c) => c.op === "delete")).toBe(false);
++  });
++  it("deleteQuestion works before any attempt and uses the DB's quiz id, not the client's", async () => {
++    const calls = use(mk({ attempts: 0 }));
++    expect((await deleteQuestion("q1", "attacker-supplied")).ok).toBe(true);
++    expect(calls.some((c) => c.op === "delete" && c.table === "questions")).toBe(true);
++  });
++  it("deleteQuestion refuses another teacher's quiz", async () => {
++    use((c) => (c.table === "quizzes" ? { data: { ...owned, rooms: { teacher_id: "x" } } } : mk({ attempts: 0 })(c)));
++    expect((await deleteQuestion("q1")).error).toBe("Forbidden");
++  });
++  it("addQuestion is blocked after attempts and validates points", async () => {
++    use(mk({ attempts: 1 }));
++    const opts = [{ text: "a", isCorrect: true }, { text: "b", isCorrect: false }];
++    expect((await addQuestion("z1", "Q?", opts, 1)).code).toBe("locked");
++    expect((await addQuestion("z1", "Q?", opts, -5)).error).toMatch(/points/i);
++    expect((await addQuestion("z1", "Q?", opts, NaN)).error).toMatch(/points/i);
++  });
++  it("addQuestion cleans up the question if its options fail to save", async () => {
++    const calls = use((c) => {
++      if (c.table === "options" && c.op === "insert") return { error: { message: "opt fail" } };
++      if (c.table === "questions" && c.op === "insert") return { data: { id: "new-q" } };
++      return mk({ attempts: 0 })(c);
++    });
++    const r = await addQuestion("z1", "Q?", [{ text: "a", isCorrect: true }, { text: "b", isCorrect: false }], 1);
++    expect(r.error).toBe("opt fail");
++    expect(calls.some((c) => c.table === "questions" && c.op === "delete" && c.filters[0][2] === "new-q")).toBe(true);
++  });
++  it("updateQuestion on a LOCKED quiz changes wording only (never points or correctness)", async () => {
++    const calls = use(mk({ attempts: 4 }));
++    const r = await updateQuestion("q1", {
++      questionText: "Fixed typo", points: 999,
++      options: [{ id: "o1", text: "fixed", isCorrect: false }, { id: "o2", text: "b", isCorrect: true }, { text: "sneaky new", isCorrect: true }],
++    });
++    expect(r.lockedEdit).toBe(true);
++    const qUpd = calls.find((c) => c.table === "questions" && c.op === "update")!.payload;
++    expect(qUpd).toEqual({ question_text: "Fixed typo" });
++    const optUpds = calls.filter((c) => c.table === "options" && c.op === "update").map((c) => c.payload);
++    expect(optUpds).toEqual([{ option_text: "fixed" }, { option_text: "b" }]);
++    expect(calls.some((c) => c.table === "options" && (c.op === "insert" || c.op === "delete"))).toBe(false);
++  });
++  it("updateQuestion on an UNLOCKED quiz can change points, add and remove options", async () => {
++    const calls = use(mk({ attempts: 0 }));
++    const r = await updateQuestion("q1", {
++      questionText: "New", points: 3,
++      options: [{ id: "o1", text: "a", isCorrect: true }, { text: "c", isCorrect: false }],
++    });
++    expect(r.ok).toBe(true);
++    expect(calls.find((c) => c.table === "questions" && c.op === "update")!.payload.points).toBe(3);
++    expect(calls.some((c) => c.table === "options" && c.op === "insert")).toBe(true);
++    const del = calls.find((c) => c.table === "options" && c.op === "delete")!;
++    expect(del.filters[0]).toEqual(["in", "id", ["o2"]]); // o2 was dropped
++  });
++  it("updateQuestion rejects a question with no correct option", async () => {
++    use(mk({ attempts: 0 }));
++    const r = await updateQuestion("q1", { questionText: "x", points: 1, options: [{ id: "o1", text: "a", isCorrect: false }, { id: "o2", text: "b", isCorrect: false }] });
++    expect(r.error).toMatch(/correct/i);
++  });
++  it("bulk import: reports bad rows instead of silently skipping, and keeps good ones", async () => {
++    const calls = use((c) => {
++      if (c.table === "questions" && c.op === "insert") return { data: { id: "n" } };
++      return mk({ attempts: 0 })(c);
++    });
++    const good = { question_text: "ok", question_type: "multiple_choice" as const, points: 1, options: [
++      { option_text: "a", is_correct: true, order_index: 0 }, { option_text: "b", is_correct: false, order_index: 1 }] };
++    const bad = { ...good, question_text: "bad", points: -5 };
++    const noCorrect = { ...good, question_text: "nc", options: good.options.map((o) => ({ ...o, is_correct: false })) };
++    const r: any = await bulkInsertQuestions("z1", [good, bad, noCorrect]);
++    expect(r.inserted).toBe(1);
++    expect(r.failed.map((f: any) => f.row)).toEqual([2, 3]);
++    expect(calls.filter((c) => c.table === "questions" && c.op === "insert")).toHaveLength(1);
++  });
++});
+diff --git a/src/app/[locale]/(dashboard)/rooms/[roomId]/quiz-actions.ts b/src/app/[locale]/(dashboard)/rooms/[roomId]/quiz-actions.ts
+index 5efab29..ca3d5ee 100644
+--- a/src/app/[locale]/(dashboard)/rooms/[roomId]/quiz-actions.ts
++++ b/src/app/[locale]/(dashboard)/rooms/[roomId]/quiz-actions.ts
+@@ -64,32 +64,81 @@ export async function updateQuizStatus(
+ ) {
+   const me = await getCurrentProfile();
+   if (!me || me.role !== "teacher") return { error: "Forbidden" };
++  if (!["draft", "published", "closed"].includes(status)) {
++    return { error: "Invalid status" };
++  }
+ 
+   const supabase = await createClient();
+ 
+   // Verify ownership via room
+   const { data: quiz } = await supabase
+     .from("quizzes")
+-    .select("id, room_id, rooms ( teacher_id )")
++    .select("id, room_id, status, published_at, rooms ( teacher_id )")
+     .eq("id", quizId)
+     .single();
+ 
+   if (!quiz) return { error: "Quiz not found" };
+-  if ((quiz as any).rooms?.teacher_id !== me.id) {
++  if ((quiz as unknown as { rooms?: { teacher_id?: string } }).rooms?.teacher_id !== me.id) {
+     return { error: "Forbidden" };
+   }
++  if (quiz.status === status) return { ok: true };
++
++  if (status === "published") {
++    // A quiz students cannot actually take must not go live.
++    const { data: questions } = await supabase
++      .from("questions")
++      .select("id, question_type, order_index, options ( id, is_correct )")
++      .eq("quiz_id", quizId)
++      .order("order_index", { ascending: true });
++
++    if (!questions || questions.length === 0) {
++      return { error: "Hindi pwedeng i-publish: wala pang questions ang quiz." };
++    }
++    for (let i = 0; i < questions.length; i++) {
++      const q = questions[i] as unknown as {
++        question_type: string;
++        options?: { is_correct: boolean }[];
++      };
++      if (q.question_type === "essay") continue;
++      const opts = q.options ?? [];
++      if (opts.length < 2 || !opts.some((o) => o.is_correct)) {
++        return {
++          error: `Hindi pwedeng i-publish: Question #${i + 1} ay kulang ang options o walang tamang sagot.`,
++        };
++      }
++    }
++  }
++
++  if (status === "draft") {
++    // Going back to draft would hide the quiz from students who already started.
++    const { count } = await supabase
++      .from("attempts")
++      .select("id", { count: "exact", head: true })
++      .eq("quiz_id", quizId);
++    if ((count ?? 0) > 0) {
++      return {
++        error: "May mga estudyante nang nagsimula, kaya hindi na pwedeng ibalik sa draft. I-close na lang ang quiz.",
++      };
++    }
++  }
+ 
+   const { error } = await supabase
+     .from("quizzes")
+     .update({
+       status,
+-      published_at: status === "published" ? new Date().toISOString() : null,
++      // published_at = when it FIRST went live. Closing/reopening keeps it;
++      // only a never-attempted draft rollback clears it.
++      published_at:
++        status === "draft"
++          ? null
++          : (quiz.published_at ?? new Date().toISOString()),
+     })
+     .eq("id", quizId);
+ 
+   if (error) return { error: error.message };
+ 
+   revalidatePath("/rooms");
++  revalidatePath(`/rooms/${quiz.room_id}`);
+   revalidatePath(`/quiz/${quizId}`);
+   return { ok: true };
+ }
+diff --git a/src/app/[locale]/(dashboard)/students/actions.ts b/src/app/[locale]/(dashboard)/students/actions.ts
+index df31723..70f6eb8 100644
+--- a/src/app/[locale]/(dashboard)/students/actions.ts
++++ b/src/app/[locale]/(dashboard)/students/actions.ts
+@@ -39,8 +39,17 @@ export async function resetStudentPassword(
+     .single();
+ 
+   if (!student) return { error: "Student not found" };
+-  if (student.role !== "student") {
+-    return { error: "Pwedeng i-reset ang students lang" };
++  // Teachers reset their own students. A super_admin may also reset a
++  // teacher (otherwise a teacher who forgets a password is locked out).
++  // Nobody can reset a super_admin through the app.
++  const allowedTarget =
++    student.role === "student" ||
++    (student.role === "teacher" && me.role === "super_admin");
++  if (!allowedTarget) {
++    return { error: "Hindi mo pwedeng i-reset ang password ng account na ito" };
++  }
++  if (student.id === me.id) {
++    return { error: "Gamitin ang Change Password sa profile mo" };
+   }
+ 
+   // Teacher can only reset own students
+diff --git a/src/app/[locale]/(dashboard)/students/admin-actions.test.ts b/src/app/[locale]/(dashboard)/students/admin-actions.test.ts
+new file mode 100644
+index 0000000..773196c
+--- /dev/null
++++ b/src/app/[locale]/(dashboard)/students/admin-actions.test.ts
+@@ -0,0 +1,89 @@
++import { describe, it, expect, vi, beforeEach } from "vitest";
++import { fakeSupabase, type Call } from "@/test-utils/fakeSupabase";
++
++const ctx = vi.hoisted(() => ({
++  client: null as any,
++  profile: null as any,
++  admin: { auth: { admin: { updateUserById: vi.fn(), deleteUser: vi.fn() } }, storage: {} } as any,
++}));
++vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
++vi.mock("@/lib/supabase/server", () => ({ createClient: async () => ctx.client }));
++vi.mock("@/lib/supabase/admin", () => ({ createAdminClient: () => ctx.admin }));
++vi.mock("@/lib/auth", () => ({ getCurrentProfile: async () => ctx.profile }));
++
++import { resetStudentPassword } from "./actions";
++import { scheduleDelete, restoreStudent } from "./delete-actions";
++
++const target = (over = {}) => ({ id: "u2", email: "u2@x", full_name: "U Two", role: "student", created_by: "t1", deletion_scheduled_for: null, ...over });
++function use(profileRow: any, extra?: (c: Call) => any) {
++  const f = fakeSupabase((c) => extra?.(c) ?? (c.table === "profiles" && c.op === "select" ? { data: profileRow } : c.op === "update" ? { data: [{ id: "u2" }] } : undefined));
++  ctx.client = f.client;
++  return f.calls;
++}
++beforeEach(() => {
++  ctx.admin.auth.admin.updateUserById.mockReset().mockResolvedValue({ error: null });
++  ctx.admin.auth.admin.deleteUser.mockReset();
++});
++
++describe("resetStudentPassword", () => {
++  it("teacher resets their own student", async () => {
++    ctx.profile = { id: "t1", role: "teacher" }; use(target());
++    expect((await resetStudentPassword("u2", "secret123")).ok).toBe(true);
++    expect(ctx.admin.auth.admin.updateUserById).toHaveBeenCalledWith("u2", { password: "secret123" });
++  });
++  it("teacher cannot reset another teacher's student", async () => {
++    ctx.profile = { id: "t9", role: "teacher" }; use(target());
++    expect((await resetStudentPassword("u2", "secret123")).error).toBeTruthy();
++    expect(ctx.admin.auth.admin.updateUserById).not.toHaveBeenCalled();
++  });
++  it("teacher can NEVER reset a teacher", async () => {
++    ctx.profile = { id: "t1", role: "teacher" }; use(target({ role: "teacher", created_by: "t1" }));
++    expect((await resetStudentPassword("u2", "secret123")).error).toBeTruthy();
++    expect(ctx.admin.auth.admin.updateUserById).not.toHaveBeenCalled();
++  });
++  it("super_admin CAN reset a teacher (fixes the always-failing admin button)", async () => {
++    ctx.profile = { id: "a1", role: "super_admin" }; use(target({ role: "teacher", created_by: null }));
++    expect((await resetStudentPassword("u2", "secret123")).ok).toBe(true);
++  });
++  it("nobody can reset a super_admin, and you cannot reset yourself here", async () => {
++    ctx.profile = { id: "a1", role: "super_admin" }; use(target({ role: "super_admin" }));
++    expect((await resetStudentPassword("u2", "secret123")).error).toBeTruthy();
++    use(target({ id: "a1", role: "teacher" }));
++    expect((await resetStudentPassword("a1", "secret123")).error).toBeTruthy();
++    expect(ctx.admin.auth.admin.updateUserById).not.toHaveBeenCalled();
++  });
++  it("students cannot reset anything; weak passwords are rejected", async () => {
++    ctx.profile = { id: "s1", role: "student" }; use(target());
++    expect((await resetStudentPassword("u2", "secret123")).error).toBe("Forbidden");
++    ctx.profile = { id: "t1", role: "teacher" };
++    expect((await resetStudentPassword("u2", "123")).error).toMatch(/6/);
++  });
++});
++
++describe("scheduleDelete / restoreStudent", () => {
++  it("rolls the schedule back if the account could not be banned", async () => {
++    ctx.profile = { id: "t1", role: "teacher" };
++    ctx.admin.auth.admin.updateUserById.mockResolvedValue({ error: { message: "ban failed" } });
++    const calls = use(target());
++    const r = await scheduleDelete("u2");
++    expect(r.error).toMatch(/ban failed/);
++    const updates = calls.filter((c) => c.table === "profiles" && c.op === "update");
++    expect(updates).toHaveLength(2);
++    expect(updates[1].payload).toEqual({ deleted_at: null, deletion_scheduled_for: null, deleted_by: null, deletion_reason: null });
++  });
++  it("schedules and bans on success; refuses to delete a teacher", async () => {
++    ctx.profile = { id: "t1", role: "teacher" };
++    use(target());
++    const ok = await scheduleDelete("u2");
++    expect(ok.ok).toBe(true);
++    expect(ctx.admin.auth.admin.updateUserById).toHaveBeenCalledWith("u2", { ban_duration: "876000h" });
++    ctx.profile = { id: "a1", role: "super_admin" }; use(target({ role: "teacher" }));
++    expect((await scheduleDelete("u2")).error).toBeTruthy();
++  });
++  it("restore reports an unban failure instead of pretending it worked", async () => {
++    ctx.profile = { id: "t1", role: "teacher" };
++    ctx.admin.auth.admin.updateUserById.mockResolvedValue({ error: { message: "unban failed" } });
++    use(target({ deletion_scheduled_for: "2026-01-01T00:00:00Z" }));
++    expect((await restoreStudent("u2")).error).toMatch(/unban failed/);
++  });
++});
+diff --git a/src/app/[locale]/(dashboard)/students/delete-actions.ts b/src/app/[locale]/(dashboard)/students/delete-actions.ts
+index 3c30a88..d22415b 100644
+--- a/src/app/[locale]/(dashboard)/students/delete-actions.ts
++++ b/src/app/[locale]/(dashboard)/students/delete-actions.ts
+@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
+ import { createClient } from "@/lib/supabase/server";
+ import { createAdminClient } from "@/lib/supabase/admin";
+ import { getCurrentProfile } from "@/lib/auth";
++import { purgeExpiredAccounts } from "@/lib/purge";
+ 
+ const RETENTION_DAYS = 7;
+ 
+@@ -61,11 +62,24 @@ export async function scheduleDelete(studentId: string, reason?: string) {
+     return { error: "Hindi na-update. Possible RLS issue." };
+   }
+ 
+-  // Ban user sa auth
++  // Ban user sa auth. If this fails, undo the schedule so the account is
++  // never left "deleted" in the app but still able to sign in.
+   const admin = createAdminClient();
+-  await admin.auth.admin.updateUserById(studentId, {
++  const { error: banError } = await admin.auth.admin.updateUserById(studentId, {
+     ban_duration: "876000h",
+   });
++  if (banError) {
++    await supabase
++      .from("profiles")
++      .update({
++        deleted_at: null,
++        deletion_scheduled_for: null,
++        deleted_by: null,
++        deletion_reason: null,
++      })
++      .eq("id", studentId);
++    return { error: `Hindi na-ban ang account: ${banError.message}` };
++  }
+ 
+   revalidatePath("/students");
+   revalidatePath("/admin/users");
+@@ -122,11 +136,16 @@ export async function restoreStudent(studentId: string) {
+     return { error: "Hindi na-update. Possible RLS issue." };
+   }
+ 
+-  // Unban
++  // Unban (a failure here must be visible, or the student stays locked out)
+   const admin = createAdminClient();
+-  await admin.auth.admin.updateUserById(studentId, {
++  const { error: unbanError } = await admin.auth.admin.updateUserById(studentId, {
+     ban_duration: "none",
+   });
++  if (unbanError) {
++    return {
++      error: `Na-restore sa app pero hindi na-unban ang account: ${unbanError.message}. Subukan ulit.`,
++    };
++  }
+ 
+   revalidatePath("/students");
+   revalidatePath("/admin/users");
+@@ -139,8 +158,8 @@ export async function restoreStudent(studentId: string) {
+ }
+ 
+ // =====================================================
+-// LAZY CLEANUP — purge expired deletions
+-// Called on /students page load or manually by admin
++// PURGE expired deletions (manual run by an admin).
++// The daily cron (/api/cron/purge-deletions) calls the same code.
+ // =====================================================
+ export async function purgeExpiredDeletions() {
+   const me = await getCurrentProfile();
+@@ -148,40 +167,10 @@ export async function purgeExpiredDeletions() {
+     return { error: "Forbidden" };
+   }
+ 
+-  const supabase = await createClient();
+-  const admin = createAdminClient();
+-
+-  // Find expired deletions
+-  const { data: expired } = await supabase
+-    .from("profiles")
+-    .select("id, email, full_name")
+-    .not("deletion_scheduled_for", "is", null)
+-    .lt("deletion_scheduled_for", new Date().toISOString());
+-
+-  if (!expired || expired.length === 0) {
+-    return { ok: true, purged: 0 };
+-  }
+-
+-  // Delete from auth (cascades to profiles, attempts, etc.)
+-  let purgedCount = 0;
+-  const errors: string[] = [];
+-
+-  for (const user of expired) {
+-    const { error } = await admin.auth.admin.deleteUser(user.id);
+-    if (error) {
+-      errors.push(`${user.email}: ${error.message}`);
+-    } else {
+-      purgedCount++;
+-    }
+-  }
++  const result = await purgeExpiredAccounts();
++  if (!result.ok) return { error: result.error };
+ 
+   revalidatePath("/students");
+   revalidatePath("/admin/users");
+-
+-  return {
+-    ok: true,
+-    purged: purgedCount,
+-    failed: errors.length,
+-    errors: errors.length > 0 ? errors : undefined,
+-  };
++  return result;
+ }
+diff --git a/src/app/api/cron/purge-deletions/route.test.ts b/src/app/api/cron/purge-deletions/route.test.ts
+new file mode 100644
+index 0000000..e039b36
+--- /dev/null
++++ b/src/app/api/cron/purge-deletions/route.test.ts
+@@ -0,0 +1,33 @@
++// @vitest-environment node
++import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
++
++const purge = vi.hoisted(() => vi.fn());
++vi.mock("@/lib/purge", () => ({ purgeExpiredAccounts: purge }));
++import { GET } from "./route";
++
++const req = (auth?: string) => new Request("http://x/api/cron/purge-deletions", { headers: auth ? { authorization: auth } : {} });
++beforeEach(() => purge.mockReset().mockResolvedValue({ ok: true, purged: 2, failed: 0 }));
++afterEach(() => { delete process.env.CRON_SECRET; });
++
++describe("purge cron route", () => {
++  it("fails closed when CRON_SECRET is not configured", async () => {
++    expect((await GET(req("Bearer anything"))).status).toBe(503);
++    expect(purge).not.toHaveBeenCalled();
++  });
++  it("rejects missing or wrong secrets", async () => {
++    process.env.CRON_SECRET = "s3cret";
++    expect((await GET(req())).status).toBe(401);
++    expect((await GET(req("Bearer wrong"))).status).toBe(401);
++    expect(purge).not.toHaveBeenCalled();
++  });
++  it("runs the purge with the right secret", async () => {
++    process.env.CRON_SECRET = "s3cret";
++    const res = await GET(req("Bearer s3cret"));
++    expect(res.status).toBe(200);
++    expect(await res.json()).toMatchObject({ purged: 2 });
++  });
++  it("returns 500 when the purge itself errors", async () => {
++    process.env.CRON_SECRET = "s3cret"; purge.mockResolvedValue({ ok: false, error: "db down" });
++    expect((await GET(req("Bearer s3cret"))).status).toBe(500);
++  });
++});
+diff --git a/src/app/api/cron/purge-deletions/route.ts b/src/app/api/cron/purge-deletions/route.ts
+new file mode 100644
+index 0000000..f576825
+--- /dev/null
++++ b/src/app/api/cron/purge-deletions/route.ts
+@@ -0,0 +1,21 @@
++import { NextResponse } from "next/server";
++import { purgeExpiredAccounts } from "@/lib/purge";
++
++// Called daily by the scheduler in vercel.json.
++// Vercel sends "Authorization: Bearer $CRON_SECRET" when CRON_SECRET is set.
++export const dynamic = "force-dynamic";
++export const maxDuration = 60;
++
++export async function GET(req: Request) {
++  const secret = process.env.CRON_SECRET;
++  if (!secret) {
++    // Fail closed: never run an unauthenticated purge.
++    return NextResponse.json({ error: "CRON_SECRET is not configured" }, { status: 503 });
++  }
++  if (req.headers.get("authorization") !== `Bearer ${secret}`) {
++    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
++  }
++
++  const result = await purgeExpiredAccounts();
++  return NextResponse.json(result, { status: result.ok ? 200 : 500 });
++}
+diff --git a/test-utils/fakeSupabase.ts b/test-utils/fakeSupabase.ts
+new file mode 100644
+index 0000000..8f62a2d
+--- /dev/null
++++ b/test-utils/fakeSupabase.ts
+@@ -0,0 +1,39 @@
++// Tiny scriptable stand-in for the supabase-js query builder, for unit tests.
++// Every awaited chain becomes one recorded Call; `resolve` decides the result.
++export type Call = {
++  table: string;
++  op: "select" | "insert" | "update" | "delete";
++  payload?: any;
++  filters: [string, string, any][];
++  head?: boolean;
++};
++type Result = { data?: any; error?: { message: string } | null; count?: number | null };
++
++export function fakeSupabase(resolve: (c: Call) => Result | undefined) {
++  const calls: Call[] = [];
++  const from = (table: string) => {
++    const call: Call = { table, op: "select", filters: [] };
++    const finish = () => {
++      calls.push(call);
++      const r = resolve(call) ?? {};
++      return Promise.resolve({ data: null, error: null, count: null, ...r });
++    };
++    const b: any = {
++      select(_cols?: string, opts?: { head?: boolean }) {
++        if (call.op === "select") call.head = !!opts?.head;
++        return b;
++      },
++      insert(p: any) { call.op = "insert"; call.payload = p; return b; },
++      update(p: any) { call.op = "update"; call.payload = p; return b; },
++      delete() { call.op = "delete"; return b; },
++      single: finish,
++      maybeSingle: finish,
++      then(res: any, rej: any) { return finish().then(res, rej); },
++    };
++    for (const f of ["eq", "neq", "in", "not", "lt", "gt", "order", "limit"]) {
++      b[f] = (...args: any[]) => { call.filters.push([f, args[0], args[1] ?? args[2]]); return b; };
++    }
++    return b;
++  };
++  return { client: { from }, calls };
++}
+diff --git a/vercel.json b/vercel.json
+new file mode 100644
+index 0000000..deb1951
+--- /dev/null
++++ b/vercel.json
+@@ -0,0 +1,3 @@
++{
++  "crons": [{ "path": "/api/cron/purge-deletions", "schedule": "0 3 * * *" }]
++}
